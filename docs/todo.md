@@ -37,7 +37,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 - [ ] Support remaining CRT9007 VPAC addressing modes (`addr_mode` `2'b01` and `2'b11`) in addition to Sequential (`2'b00`) and Contiguous Row Table (`2'b10`).
 - [ ] Implement remaining CRT9021B VAC text attributes (underline, strike-through, double-height/double-width, smooth scroll) and honor programmable VPAC timing and cursor scanline registers instead of fixed constants.
 - [ ] Verify and implement simultaneous Hi-Res + Text overlay (`vidouts` mixing) against the Tandy 2000 schematics and Technical Reference Manual.
-- [ ] Run compatibility testing with graphical Tandy 2000 software (Windows 1.0x, DeskMate, GW-BASIC graphics, Lotus 1-2-3, Flight Simulator).
+- [ ] Run compatibility testing with remaining graphical Tandy 2000 software (GW-BASIC graphics, Lotus 1-2-3, Flight Simulator; DeskMate II and Windows 1.01 verified in Section 8).
 
 ## 4. Storage: Hard Disk (`rtl/tandy2k_hdc.sv`) & Floppy (`rtl/i8272_fdc.sv`)
 
@@ -82,3 +82,25 @@ Tested in Verilator (`Vtandy2k_sim --headless`, Rev 2 BIOS, 256 KB RAM) using `D
 - [ ] **Complete interactive diagnostic passes**: Run full `MOUSE.EXE` RTC set/read & motion test, `DIAG2000.OBJ` keyboard/memory/beeper tests, `JHDSYS.EXE`/`HDDIAG.EXE` sector read/write tests, and `PITT.OBJ` Output Test with simulated RS-232 loopback.
 - [ ] **`dbg_bus_addr` odd-byte port logging**: `dbg_bus_addr` in `rtl/tandy2k_top.sv` is `{data_m_addr, 1'b0}`, so `sim_main.cpp --log-io` prints odd-byte ports (e.g., `0x02FF`, `0x02FD`) masked to their even word address (`0x02FE`, `0x02FC`). Expose `io_be[1]` (or A0) if exact byte-port logging is needed.
 
+## 8. Software Compatibility Findings (DeskMate & Windows 1.01)
+
+Tested in Verilator (`Vtandy2k_sim --headless`, Rev 2 BIOS) using disk images from `Tandy2K/Tandy2000`.
+
+### DeskMate (`26-5316`, `Version 01.01.00`, `DESKMATE.IMD`)
+- [x] **Boots to password prompt**: 720 KB `TANDY2.1` disk boots cleanly to `Enter Password:` (`01/01/80 12:00am`) and exits cleanly back to `B>` on blank Enter. Password protection is embedded directly inside `DESK.EXE` on the archived image (deleting `ALARM.ARM` does not clear it; no core/RTL bug).
+
+### DeskMate II (`26-25-1164`, `Version 01.00.00`, `DMII1OF3–3OF3.IMD`)
+- [x] **Desktop (`DMII2OF3.IMD`)**: 720 KB `TANDY2.1` disk boots cleanly into the **640×400 4-color** desktop (`Text`, `Worksheet`, `Filer`, `Telecom`, `Calendar`, `Mail`, `[F1]–[F10]`).
+- [x] **Worksheet**: Keyboard navigation (`Right` + `Enter`) launches the full **640×400** spreadsheet (`R 1 C 1`, `Free Memory 59478`) cleanly. *(Note: `DMII1OF3.IMD` and `DMII3OF3.IMD` are 360 KB `Tandy557` disks containing system/sample files.)*
+
+### Microsoft Windows 1.01 for Tandy 2000 (`WIN101D1–D5.IMD` + `WINDRVT.IMD`)
+- The `Tandy2K/Tandy2000` archive ships Heath/Zenith Windows 1.01 with the `WINDRVT.IMD` Tandy 2000 drivers already integrated (`SETUP.EXE` == `SETUPT20.EXE`, `T20COLOR.DRV`, `T20MONO.DRV`, `TANKEYBD.DRV`, `TANMOUSE.DRV`, `TANSYSTM.DRV`, `TANSOUND.DRV`, `T20COMM.DRV`, `TANOLDAP.MOD`).
+- [x] **`SETUP.EXE` install to 10 MB WD1010 HD (`C:\WINDOWS`)**: Runs cleanly and builds `WIN.COM` (`4,909` B), `WIN100.BIN` (`181,408` B without mouse; `182,448` B with Digi-Mouse), `WIN100.OVL` (`219,056` B / `219,088` B), `WINOLDAP.MOD` (`20,112` B), `WINOLDAP.GRB` (`1,133` B), `SPOOLER.EXE` (`13,216` B), and `WIN.INI` (`1,857` B).
+- [x] **MS-DOS Executive (`WIN`)**: Boots cleanly at `768 KB` RAM in full **640×400 8-color Hi-Res** mode (blue title bar, yellow menu bar, crisp file listing, dithered bright-green icon tray, drives `A/B/C/D C:\WINDOWS`).
+- [x] **`CLOCK.EXE` (`WIN CLOCK`)**: Renders analog clock cleanly at 640×400 8-color; second hand ticks forward live between frame 165 and frame 185 (verifying timer IRQs and live GDI repainting).
+- [x] **`REVERSI.EXE` (`WIN REVERSI`)**: Renders 8-color dithered 3D checkerboard, red/blue pieces, menu bar, cursor, and minimized MS-DOS Executive icon with zero glitches.
+- [x] **Digi-Mouse (`TANMOUSE.DRV`)**: `SETUP.EXE` selects option `2` (`Mouse module for Tandy 1000/1200/2000/3000 Digi-Mouse`) alongside Color Graphics (`2`), linking `TANMOUSE.DRV` into `WIN100.BIN` (`182,448` B); MS-DOS Executive boots cleanly at `768 KB` RAM in full 640×400 8-color mode with zero hangs or glitches (no pointer drawn while idle without injected mouse motion events in headless mode).
+
+### Open Follow-Ups
+- [ ] Run interactive Digi-Mouse pointer movement / button click testing inside Windows 1.01 and test `T20MONO.DRV` monochrome mode.
+- [ ] Test Windows 1.03 / 1.04 Tandy 2000 builds (not present in `Tandy2K/Tandy2000`) and an unlocked DeskMate 1 (`26-5316`) disk image if sourced.
