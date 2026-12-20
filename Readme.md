@@ -31,6 +31,51 @@ open("boot.rom", "wb").write(bytes(b for pair in zip(e, o) for b in pair))
 '
 ```
 
+## Creating a Blank WD1010 Hard Disk Image (Tandy 2000HD)
+
+The WD1010/WD1100-11 hard disk controller (`rtl/tandy2k_hdc.sv`) uses raw 512-byte sector images (`.img` or `.hdv`) and auto-selects geometry from file size:
+
+| Capacity | Drive Profile | Geometry (C × H × S) | Sectors | Exact Size (bytes) |
+|----------|---------------|----------------------|---------|--------------------|
+| 10 MB | Tandon TM502 (≤ 12 MB) | `306 × 4 × 17` | `20,808` | `10,653,696` |
+| 20 MB | 20 MB MFM (> 12 MB) | `615 × 4 × 17` | `41,820` | `21,411,840` |
+
+### Linux / macOS
+
+```bash
+# 10 MB blank WD1010 image (Tandon TM502: 306x4x17x512 = 10,653,696 bytes)
+dd if=/dev/zero of=hd10m.img bs=512 count=20808
+
+# 20 MB blank WD1010 image (615x4x17x512 = 21,411,840 bytes)
+dd if=/dev/zero of=hd20m.img bs=512 count=41820
+```
+
+### Cross-Platform (Python 3 — Linux / macOS / Windows)
+
+```bash
+# 10 MB
+python3 -c 'open("hd10m.img", "wb").truncate(306 * 4 * 17 * 512)'
+
+# 20 MB
+python3 -c 'open("hd20m.img", "wb").truncate(615 * 4 * 17 * 512)'
+```
+
+### Windows (PowerShell / Command Prompt)
+
+```powershell
+# 10 MB
+fsutil file createnew hd10m.img 10653696
+
+# 20 MB
+fsutil file createnew hd20m.img 21411840
+```
+
+### Preparing the Blank Image in Tandy 2000 MS-DOS
+
+1. Mount your Tandy 2000 MS-DOS 2.11 boot floppy in Drive A: and the blank `.img`/`.hdv` in Hard Disk C: (on MiSTer OSD under `Mount Hard Disk C:`, or in the simulator via `--fdd0 DOS211.IMD --hdd hd10m.img`).
+2. Boot from Floppy A:, then run Tandy's hard disk utilities (`HSECT` for low-level format if needed, `FDISK` to create a DOS partition, and `FORMAT C: /S` to format and copy system files).
+3. On exit in the Verilator simulator (or on eject in the ImGui Drives window), any writes to a writable raw `.img`/`.hdv` file are automatically flushed back to disk.
+
 ## Simulation & Verification
 
 Requires `verilator` and `g++`. For the interactive SDL2 GUI simulator, install `libsdl2-dev` (and optionally `libpng-dev` and `pkg-config`):
