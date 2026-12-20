@@ -75,12 +75,12 @@ module tandy2k_hdc (
     end
     assign sd_buff_din = sd_din_q;
 
-    // Drive geometry & mount status
-    logic        mounted;
-    logic        readonly;
-    logic [15:0] max_cyls;
-    logic [3:0]  num_heads;
-    logic [5:0]  spt;
+    // Drive geometry & mount status (persists across CPU/OSD reset)
+    logic        mounted   = 1'b0;
+    logic        readonly  = 1'b0;
+    logic [15:0] max_cyls  = 16'd306;
+    logic [3:0]  num_heads = 4'd4;
+    logic [5:0]  spt       = 6'd17;
 
     // WD1010 Task File registers
     logic [7:0]  reg_err;
@@ -161,13 +161,30 @@ module tandy2k_hdc (
     assign unused_hdc = reg_precomp[0] | max_cyls[0];
     /* verilator lint_on UNUSEDSIGNAL */
 
+    // Mount / unmount virtual hard disk (persists across CPU/OSD reset)
+    always_ff @(posedge clk) begin
+        if (img_mounted) begin
+            if (img_size == 64'd0) begin
+                mounted <= 1'b0;
+            end else begin
+                mounted  <= 1'b1;
+                readonly <= img_readonly;
+                // Tandon TM502 (10 MB = 306x4x17) or 20 MB (615x4x17)
+                if (img_size > 64'd12000000) begin
+                    max_cyls  <= 16'd615;
+                    num_heads <= 4'd4;
+                    spt       <= 6'd17;
+                end else begin
+                    max_cyls  <= 16'd306;
+                    num_heads <= 4'd4;
+                    spt       <= 6'd17;
+                end
+            end
+        end
+    end
+
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
-            mounted     <= 1'b0;
-            readonly    <= 1'b0;
-            max_cyls    <= 16'd306;
-            num_heads   <= 4'd4;
-            spt         <= 6'd17;
             buf_ptr     <= 9'd0;
             reg_err     <= 8'h00;
             reg_precomp <= 8'h00;
@@ -187,38 +204,22 @@ module tandy2k_hdc (
             sd_rd       <= 1'b0;
             sd_wr       <= 1'b0;
         end else begin
-            // Mount / unmount virtual hard disk
-            if (img_mounted) begin
-                if (img_size == 64'd0) begin
-                    mounted <= 1'b0;
-                end else begin
-                    mounted  <= 1'b1;
-                    readonly <= img_readonly;
-                    // Tandon TM502 (10 MB = 306x4x17) or 20 MB (615x4x17)
-                    if (img_size > 64'd12000000) begin
-                        max_cyls  <= 16'd615;
-                        num_heads <= 4'd4;
-                        spt       <= 6'd17;
-                    end else begin
-                        max_cyls  <= 16'd306;
-                        num_heads <= 4'd4;
-                        spt       <= 6'd17;
-                    end
-                end
-            end
-
             // Master reset strobe (0x026C)
+            // Resets SDH to Drive 0, Head 0, 512B (matches MAME wd1010/tandy2k_hdc mr_w)
             if (reset_strobe) begin
-                buf_ptr <= 9'd0;
-                st_busy <= 1'b0;
-                st_drdy <= 1'b1;
-                st_sc   <= 1'b1;
-                st_drq  <= 1'b0;
-                st_err  <= 1'b0;
-                intrq   <= 1'b0;
-                state   <= ST_IDLE;
-                sd_rd   <= 1'b0;
-                sd_wr   <= 1'b0;
+                buf_ptr   <= 9'd0;
+                reg_err   <= 8'h00;
+                reg_sdh   <= 8'h20;
+                st_busy   <= 1'b0;
+                st_drdy   <= 1'b1;
+                st_sc     <= 1'b1;
+                st_drq    <= 1'b0;
+                st_err    <= 1'b0;
+                intrq     <= 1'b0;
+                state     <= ST_IDLE;
+                multi_sec <= 1'b0;
+                sd_rd     <= 1'b0;
+                sd_wr     <= 1'b0;
             end else begin
                 // SD card handshakes
                 case (state)

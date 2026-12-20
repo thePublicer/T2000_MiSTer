@@ -220,6 +220,14 @@ static std::vector<uint8_t> build_test_bios() {
     report_ax(rom, pc); // Expect 0xAA55
     report_checkpoint(rom, pc, 0x0007);
 
+    // Test 6b: WD1010 Master Reset (0x026C) resets SDH to Drive 0 (DRDY=1, SC=1, ERR=0 -> 0x50)
+    // Mirrors MS-DOS 2.11 IO.SYS probing Drive 1 (SDH=0x28) then calling INT 13h AH=00
+    mov_dx_imm(rom, pc, 0x027C); mov_ax_imm(rom, pc, 0x0028); out_dx_al(rom, pc); // sdh=drive 1
+    mov_dx_imm(rom, pc, 0x027E); mov_ax_imm(rom, pc, 0x0010); out_dx_al(rom, pc); // cmd=Restore (not ready)
+    mov_dx_imm(rom, pc, 0x026C); in_al_dx(rom, pc);                               // master reset strobe
+    mov_dx_imm(rom, pc, 0x027E); in_al_dx(rom, pc);                               // status immediately after reset
+    mov_dx_imm(rom, pc, 0x03F8); out_dx_al(rom, pc);                              // report status byte
+
     // Test 7: Dual-8259A Cascaded Keyboard Interrupt via 80186 PCB INT1
     // Install IVT[0x48] = 0xFE00:0x0400 at 0x0000:0x0120
     mov_ax_imm(rom, pc, 0x0400); mov_mem_ax(rom, pc, 0x0120);
@@ -464,6 +472,7 @@ int main(int argc, char** argv) {
     uint16_t val_hires_st   = 0;
     uint16_t val_rtc_hdr    = 0;
     uint16_t val_hdc_sig    = 0;
+    uint16_t val_hdc_mr_sts = 0;
     uint16_t val_kbd_isr    = 0;
     uint16_t val_fdc_res    = 0;
     uint16_t val_fdc_word   = 0;
@@ -546,6 +555,8 @@ int main(int argc, char** argv) {
                 printf("[cyc %6d] Keyboard ISR received scancode 0x%02X\n", cyc, data & 0xFF);
             } else if (port == 0x03F6) {
                 val_fdc_last = data;
+            } else if (port == 0x03F8) {
+                val_hdc_mr_sts = data & 0xFF;
             }
         }
 
@@ -569,6 +580,7 @@ int main(int argc, char** argv) {
     check("Hi-Res 3-plane white VGA pixel",     vga_white_pix,          vga_white_pix, 1);
     check("Clock/Mouse RTC header ('R')",       val_rtc_hdr == 0x0052,  val_rtc_hdr,  0x0052);
     check("WD1010 HDC sector 0 read (0xAA55)",  val_hdc_sig == 0xAA55,  val_hdc_sig,  0xAA55);
+    check("WD1010 HDC master reset (0x50)",     val_hdc_mr_sts == 0x0050, val_hdc_mr_sts, 0x0050);
     check("Cascaded PIC1 KBD ISR (0x1E)",       val_kbd_isr == 0x001E,  val_kbd_isr,  0x001E);
     check("8272A FDC DMA0+FLDTC result (0x0200)", val_fdc_res == 0x0200, val_fdc_res, 0x0200);
     check("8272A FDC DMA0 word 0 (0x9942)",     val_fdc_word == 0x9942, val_fdc_word, 0x9942);
@@ -578,7 +590,7 @@ int main(int argc, char** argv) {
 
     delete dut;
     if (fails == 0) {
-        printf("\nALL 14 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 15 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);
