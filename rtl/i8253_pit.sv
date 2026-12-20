@@ -41,6 +41,7 @@ module i8253_pit (
     logic [2:0]  loaded;
     logic [2:0]  running;
     logic [2:0]  gate_prev;
+    logic [2:0]  gate_rise_pend;
     logic [2:0]  out_r;
 
     assign out = out_r;
@@ -93,19 +94,20 @@ module i8253_pit (
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
             for (int c = 0; c < 3; c++) begin
-                cnt[c]       <= 16'h0000;
-                reload[c]    <= 16'h0000;
-                latch_val[c] <= 16'h0000;
-                latched[c]   <= 1'b0;
-                rw_mode[c]   <= 2'd3;
-                mode[c]      <= 3'd0;
-                bcd[c]       <= 1'b0;
-                rd_hi[c]     <= 1'b0;
-                wr_hi[c]     <= 1'b0;
-                loaded[c]    <= 1'b0;
-                running[c]   <= 1'b0;
-                gate_prev[c] <= 1'b0;
-                out_r[c]     <= 1'b1;
+                cnt[c]            <= 16'h0000;
+                reload[c]         <= 16'h0000;
+                latch_val[c]      <= 16'h0000;
+                latched[c]        <= 1'b0;
+                rw_mode[c]        <= 2'd3;
+                mode[c]           <= 3'd0;
+                bcd[c]            <= 1'b0;
+                rd_hi[c]          <= 1'b0;
+                wr_hi[c]          <= 1'b0;
+                loaded[c]         <= 1'b0;
+                running[c]        <= 1'b0;
+                gate_prev[c]      <= 1'b0;
+                gate_rise_pend[c] <= 1'b0;
+                out_r[c]          <= 1'b1;
             end
         end else begin
             gate_prev <= gate;
@@ -113,7 +115,12 @@ module i8253_pit (
             // Per-channel counting
             for (int c = 0; c < 3; c++) begin
                 logic gate_rise;
-                gate_rise = gate[c] && !gate_prev[c];
+                gate_rise = gate_rise_pend[c] || (gate[c] && !gate_prev[c]);
+
+                if (gate[c] && !gate_prev[c])
+                    gate_rise_pend[c] <= 1'b1;
+                else if (!gate[c] || clk_en[c])
+                    gate_rise_pend[c] <= 1'b0;
 
                 // Gate low forces OUT=1 in modes 2 and 3
                 if (!gate[c] && (mode[c][1:0] == 2'd2 || mode[c][1:0] == 2'd3))

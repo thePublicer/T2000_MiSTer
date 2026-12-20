@@ -541,9 +541,18 @@ module tandy2k_top #(
     end
     wire uart_clk_en = !extclk && pit_out[1] && !pit_ch1_prev;
 
-    // Speaker audio output: level = !(spkrdata & outspkr)
+    // Speaker audio output: level = !(spkrdata & outspkr), AC-coupled (DC blocker)
     wire spkr_level = !(spkrdata && pit_out[0]);
-    wire [15:0] spkr_pcm = speaker_mute ? 16'h0000 : (spkr_level ? 16'h1800 : 16'hE800);
+    wire signed [15:0] spkr_raw = spkr_level ? 16'sd6144 : -16'sd6144;
+    logic signed [31:0] spkr_dc;
+    always_ff @(posedge clk_sys or posedge cpu_reset) begin
+        if (cpu_reset)
+            spkr_dc <= 32'sd6144 <<< 14; // Matches idle spkr_level=1 -> exact 0x0000 at rest
+        else if (ce_1m)
+            spkr_dc <= spkr_dc + ({{16{spkr_raw[15]}}, spkr_raw} - (spkr_dc >>> 14));
+    end
+    wire signed [16:0] spkr_ac = {spkr_raw[15], spkr_raw} - spkr_dc[30:14];
+    wire [15:0] spkr_pcm = speaker_mute ? 16'h0000 : spkr_ac[15:0];
     assign audio_l = spkr_pcm;
     assign audio_r = spkr_pcm;
 

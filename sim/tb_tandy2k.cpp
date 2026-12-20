@@ -503,9 +503,10 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Observe speaker PCM toggle
-        if (dut->audio_l == 0x1800) spkr_hi = true;
-        if (dut->audio_l == 0xE800) spkr_lo = true;
+        // Observe AC-coupled speaker PCM toggle
+        int16_t pcm_s = static_cast<int16_t>(dut->audio_l);
+        if (pcm_s > 0) spkr_hi = true;
+        if (pcm_s < 0) spkr_lo = true;
 
         // Observe Hi-Res white pixel output (before checkpoint 0x000C) and Text-mode white pixel output (after 0x000C)
         if (dut->ce_pix && dut->vga_de &&
