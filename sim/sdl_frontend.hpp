@@ -357,8 +357,8 @@ public:
         if (!renderer_ || !texture_) return;
         if (completed_frame) frames_since_title_++;
 
-        src_w = std::clamp(src_w, 1, TEX_MAX_W);
-        src_h = std::clamp(src_h, 1, TEX_MAX_H);
+        src_w = std::max(1, std::min(src_w, TEX_MAX_W));
+        src_h = std::max(1, std::min(src_h, TEX_MAX_H));
 
         const uint8_t *upload_ptr = rgb.data();
         int upload_pitch = buf_stride_w * 3;
