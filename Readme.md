@@ -1,49 +1,44 @@
-# Template core for MiSTer
+# Tandy 2000 / Tandy 2000HD for MiSTer FPGA
 
-## General description
-This core contains the latest version of framework and will be updated when framework is updated. There will be no releases. This core is only for developers. Besides the framework, core demonstrates the basic usage. New or ported cores should use it as a template.
+MiSTer FPGA core for the **1983 Tandy TRS-80 Model 2000 / 2000HD** personal computer, ported from MAME (`tandy2k.cpp`, `tandy2k_hdc.cpp`) and reusing the `s80x86` Intel 80186 CPU core, `i80186_pcb` Peripheral Control Block, `i8272_fdc` Floppy Controller, and `tandy2k_ddram` DDR3 adapter from [`Mindset_MiSTer`](https://github.com/thePublicer/Mindset_MiSTer).
 
-It's highly recommended to follow the notes to keep it standardized for easier maintenance and collaboration with other developers.
+## Architecture
 
-## Source structure
+| Subsystem | Module | Description |
+|-----------|--------|-------------|
+| CPU | `rtl/s80x86/` | Intel 80186 ISA core paced at 8.000 MHz (from 56.000 MHz `clk_sys`) |
+| 80186 PCB | `rtl/i80186_pcb.sv` | Relocatable PCB (default `0xFF00`), 3 timers (2.0 MHz), 2-ch bus-master DMA, PIC with external dual-8259A cascade mode (`INT0`/`INT1`) |
+| Dual PIC | `rtl/i8259a.sv` | `PIC0` (`0x0060-0x0063` → `INT0`) and `PIC1` (`0x0070-0x0073` → `INT1`) |
+| Timer / Speaker | `rtl/i8253_pit.sv` | `0x0040-0x0047`: Ch0 1.0 MHz speaker, Ch1 2.0 MHz UART baud clock, Ch2 2.0 MHz refresh |
+| Parallel / KBD Mux | `rtl/i8255a_ppi.sv` | `0x0050-0x0057`: Centronics Port A, muxed Port B (printer status / keyboard scancode / PCB rev `0x03`), Port C control |
+| Serial | `rtl/i8251a_uart.sv` | `0x0010-0x0013`: Intel 8251A USART (`rxrdy \|\| txrdy` → `PIC0 IR2`) |
+| Floppy Controller | `rtl/i8272_fdc.sv` | `0x0030-0x0033` (MSR/FIFO), `0x0080` (DMA), `0x0004` (`FLDTC`): Intel 8272A dual 720 KB QD floppy drives |
+| Hard Disk (2000HD) | `rtl/tandy2k_hdc.sv` | `0x026C` (reset), `0x0270-0x027F`: WD1010/WD1100-11 HDC (`PIC0 IR6`, DMA ch 3) |
+| Video | `rtl/tandy2k_video.sv` | SMC CRT9007 VPAC (`0x0100-0x017F` low) + Address Control (`0x0100-0x017F` high) + dual CRT9212 DRB + CRT9021B VAC text mode (80x25, 4 KB char RAM at `0xF8000`) + 3-plane 640x400 8-color Hi-Res board (`0xE0000-0xE7FFF`, palette `0x0180-0x018F`, plane select `0x01A0`) |
+| Keyboard | `rtl/tandy2k_kbd.sv` | PS/2 Set-2 → Tandy 2000 HLE scancode translator (`PIC1 IR0`) |
+| Clock / Mouse | `rtl/tandy2k_clkmouse.sv` | `0x02FC-0x02FF`: SAB3019-compatible RTC (synced from MiSTer `RTC`) + PS/2 mouse (`PIC1 IR2`) |
+| System RAM | `rtl/tandy2k_ddram.sv` | 128 KB–896 KB configurable system RAM in MiSTer DDR3 (`0x00000-0xDFFFF`) |
 
-### Legend:
-* `<core_name>` - you have to use the same name where you see this in this manual. Basically it's your core name.
+## BIOS ROM Setup
 
-### Standard MiSTer core should have following folders:
-* `sys` - the framework. Basically it's prohibited to change any files in this folder. Framework updates may erase any customization in this folder. All MiSTer cores have to include sys folder as is from this core.
-* `rtl` - the actual source of core. It's up to the developer how to organize the inner structure of this folder. Exception is pll folder/files (see below).
-* `releases` - the folder where rbf files should be placed. format of each rbf is: <core_name>_YYYYMMDD.rbf (YYYYMMDD is date code of release).
+Place an 8 KB interleaved BIOS image named `boot.rom` in `/media/fat/games/T2000/` on your MiSTer SD card. It is formed by byte-interleaving the two 4 KB MAME Tandy 2000 EPROMs (`484a00.u48` even bytes, `474600.u47` odd bytes):
 
-### Other standard files:
-* `<core_name>.qpf`- quartus project file. Copy it as is and then modify the line `PROJECT_REVISION = "<core_name>"` according to your core name.
-* `<core_name>.qsf` - quartus settings file. In most cases you don't need to modify anything inside (although you may wont to adjust some settings in quartus - this is fine, but keep changes minimal). You also need to watch this file before you make a commit. Quartus in some conditions may "spit" all settings from different files into this file so it will become large. If you see this, then simply revert it to original file.
-* `<core_name>.srf` - optional file to disable some warnings which are safe to disable and make message list more clean, so you will have less chance to miss some important warnings. You are free to modify it.
-* `<core_name>.sdc` - optional file for constraints in case if core require some special constraints. You are free to modify it.
-* `<core_name>.sv` - glue logic between framework and core. This is where you adapt core specific signals to framework.
-* `files.qip` - list of all core files. You need to edit it manually to add/remove files. Quartus will use this file but can't edit it. If you add files in Quartus IDE, then they will be added to `<core_name>.qsf` which is recommended manually move them to `files.qip`.
-* `clean.bat` - windows batch file to clean the whole project from temporary files. In most cases you don't need to modify it.
-* `.gitignore` - list of files should be ignored by git, so temporary files wont be included in commits.
-* `jtag.cdf` - it will be produced when you compile the core. By clicking it in Quartus IDE, you will launch programmer where you can send the core to MiSTer over USB blaster cable (see manual for DE10-nano how to connect it). This file normally is not present on cleaned project and not included in commits.
+```bash
+python3 -c '
+e = open("484a00.u48", "rb").read()
+o = open("474600.u47", "rb").read()
+open("boot.rom", "wb").write(bytes(b for pair in zip(e, o) for b in pair))
+'
+```
 
-### PLL:
-Framework implies use of at least one PLL in the core. Framework doesn't contain this PLL but requires it to be placed in `rtl` folder, so `pll` folder and `pll.v`, `pll.qip` files must be present, however PLL settings are up to the core.
+## Simulation & Verification
 
-### Verilog Macros
+Requires `verilator` and `g++`:
 
-The following macros can be defined and will affect the framework features:
+```bash
+make -C sim test
+```
 
-Macro                    |   Effect
--------------------------|---------------------------------
-MISTER_DEBUG_NOHDMI      | Disable HDMI-related modules. Speeds up compilation but only analogue/direct video is available
-MISTER_DUAL_SDRAM        | Changes configuration of FPGA pins to work with dual SDRAM I/O boards
-MISTER_FB                | Allows to use framebuffer from the core
-MISTER_SMALL_VBUF        | Sets a smaller video buffer for the ASCAL
-MISTER_DOWNSCALE_NN      | Ascal's downscale mode
-MISTER_DISABLE_ADAPTIVE  | Disables adaptive scan lines
-MISTER_FB_PALETTE        | Framebuffer palette
+## FPGA Build
 
-
-# Quartus version
-Cores must be developed in **Quartus v17.0.x**. It's recommended to have updates, so it will be **v17.0.2**. Newer versions won't give any benefits to FPGA used in MiSTer, however they will introduce incompatibilities in project settings and it will make harder to maintain the core and collaborate with others. **So please stick to good old 17.0.x version.** You may use either Lite or Standard license.
-
+Open `T2000.qpf` in **Intel Quartus Prime 17.0.2** and compile to generate the MiSTer `.rbf` bitstream.
