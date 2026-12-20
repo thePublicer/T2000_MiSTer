@@ -23,6 +23,8 @@
 //    --frames <N>              Stop after N completed video frames
 //    --stop-on-hlt             Stop when CPU executes HLT
 //    --screenshot <out.png>    Save final captured frame as PNG
+//    --shot-frames <f1,f2,...> Save intermediate frames as <base>_f<N>.png
+//    --keys <f:tok,...>        Inject timed PS/2 keystrokes (headless/scripted)
 //    --wav <out.wav>           Record stereo 16-bit PCM audio to WAV
 //    --trace <out.vcd>         Write VCD waveform trace (if built with TRACE=1)
 //    --log-io / --log-fdc / --log-hdc / --log-vpac  Subsystem trace logs
@@ -463,6 +465,173 @@ struct VirtualDrive {
     }
 };
 
+struct ScriptKeyEvent {
+    int frame;
+    bool press;
+    bool ext;
+    uint8_t sc;
+};
+
+bool lookup_ps2_token(const std::string &raw, bool &ext, uint8_t &sc, bool &needs_shift) {
+    ext = false;
+    sc = 0;
+    needs_shift = false;
+    if (raw.empty()) return false;
+
+    std::string low;
+    low.reserve(raw.size());
+    for (unsigned char c : raw) low.push_back(static_cast<char>(std::tolower(c)));
+
+    if (raw.size() == 1) {
+        unsigned char c = static_cast<unsigned char>(raw[0]);
+        if (c >= 'A' && c <= 'Z') {
+            needs_shift = true;
+            c = static_cast<unsigned char>(c - 'A' + 'a');
+        }
+        switch (c) {
+            case 'a': sc = 0x1C; return true;
+            case 'b': sc = 0x32; return true;
+            case 'c': sc = 0x21; return true;
+            case 'd': sc = 0x23; return true;
+            case 'e': sc = 0x24; return true;
+            case 'f': sc = 0x2B; return true;
+            case 'g': sc = 0x34; return true;
+            case 'h': sc = 0x33; return true;
+            case 'i': sc = 0x43; return true;
+            case 'j': sc = 0x3B; return true;
+            case 'k': sc = 0x42; return true;
+            case 'l': sc = 0x4B; return true;
+            case 'm': sc = 0x3A; return true;
+            case 'n': sc = 0x31; return true;
+            case 'o': sc = 0x44; return true;
+            case 'p': sc = 0x4D; return true;
+            case 'q': sc = 0x15; return true;
+            case 'r': sc = 0x2D; return true;
+            case 's': sc = 0x1B; return true;
+            case 't': sc = 0x2C; return true;
+            case 'u': sc = 0x3C; return true;
+            case 'v': sc = 0x2A; return true;
+            case 'w': sc = 0x1D; return true;
+            case 'x': sc = 0x22; return true;
+            case 'y': sc = 0x35; return true;
+            case 'z': sc = 0x1A; return true;
+            case '0': sc = 0x45; return true;
+            case '1': sc = 0x16; return true;
+            case '2': sc = 0x1E; return true;
+            case '3': sc = 0x26; return true;
+            case '4': sc = 0x25; return true;
+            case '5': sc = 0x2E; return true;
+            case '6': sc = 0x36; return true;
+            case '7': sc = 0x3D; return true;
+            case '8': sc = 0x3E; return true;
+            case '9': sc = 0x46; return true;
+            case '-': sc = 0x4E; return true;
+            case '=': sc = 0x55; return true;
+            case '[': sc = 0x54; return true;
+            case ']': sc = 0x5B; return true;
+            case ';': sc = 0x4C; return true;
+            case ':': sc = 0x4C; needs_shift = true; return true;
+            case '\'': sc = 0x52; return true;
+            case ',': sc = 0x41; return true;
+            case '.': sc = 0x49; return true;
+            case '/': sc = 0x4A; return true;
+            case ' ': sc = 0x29; return true;
+            default: return false;
+        }
+    }
+
+    if (low == "space")      { sc = 0x29; return true; }
+    if (low == "enter" || low == "ret") { sc = 0x5A; return true; }
+    if (low == "esc")        { sc = 0x76; return true; }
+    if (low == "tab")        { sc = 0x0D; return true; }
+    if (low == "bksp" || low == "bs") { sc = 0x66; return true; }
+    if (low == "comma")      { sc = 0x41; return true; }
+    if (low == "period")     { sc = 0x49; return true; }
+    if (low == "slash")      { sc = 0x4A; return true; }
+    if (low == "semi")       { sc = 0x4C; return true; }
+    if (low == "colon")      { sc = 0x4C; needs_shift = true; return true; }
+    if (low == "up")         { ext = true; sc = 0x75; return true; }
+    if (low == "down")       { ext = true; sc = 0x72; return true; }
+    if (low == "left")       { ext = true; sc = 0x6B; return true; }
+    if (low == "right")      { ext = true; sc = 0x74; return true; }
+    if (low == "home")       { ext = true; sc = 0x6C; return true; }
+    if (low == "end")        { ext = true; sc = 0x69; return true; }
+    if (low == "ins")        { ext = true; sc = 0x70; return true; }
+    if (low == "del")        { ext = true; sc = 0x71; return true; }
+    if (low == "pgup")       { ext = true; sc = 0x7D; return true; }
+    if (low == "pgdn")       { ext = true; sc = 0x7A; return true; }
+    if (low == "f1")         { sc = 0x05; return true; }
+    if (low == "f2")         { sc = 0x06; return true; }
+    if (low == "f3")         { sc = 0x04; return true; }
+    if (low == "f4")         { sc = 0x0C; return true; }
+    if (low == "f5")         { sc = 0x03; return true; }
+    if (low == "f6")         { sc = 0x0B; return true; }
+    if (low == "f7")         { sc = 0x83; return true; }
+    if (low == "f8")         { sc = 0x0A; return true; }
+    if (low == "f9")         { sc = 0x01; return true; }
+    if (low == "f10")        { sc = 0x09; return true; }
+    if (low == "f11")        { sc = 0x78; return true; }
+    if (low == "f12")        { sc = 0x07; return true; }
+    return false;
+}
+
+bool parse_script_keys(const std::string &spec, std::vector<ScriptKeyEvent> &out) {
+    size_t pos = 0;
+    while (pos < spec.size()) {
+        size_t comma = spec.find(',', pos);
+        std::string item = spec.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+        pos = (comma == std::string::npos) ? spec.size() : comma + 1;
+        if (item.empty()) continue;
+        size_t colon = item.find(':');
+        if (colon == std::string::npos || colon == 0 || colon + 1 >= item.size()) {
+            std::cerr << "Error: invalid --keys entry '" << item << "' (expected <frame>:<token>)\n";
+            return false;
+        }
+        int frame = std::atoi(item.substr(0, colon).c_str());
+        std::string tok = item.substr(colon + 1);
+        bool ext = false, needs_shift = false;
+        uint8_t sc = 0;
+        if (!lookup_ps2_token(tok, ext, sc, needs_shift)) {
+            std::cerr << "Error: unknown key token '" << tok << "' in --keys\n";
+            return false;
+        }
+        if (needs_shift) out.push_back({frame, true, false, 0x12});
+        out.push_back({frame, true, ext, sc});
+        out.push_back({frame + 1, false, ext, sc});
+        if (needs_shift) out.push_back({frame + 1, false, false, 0x12});
+    }
+    std::stable_sort(out.begin(), out.end(),
+                     [](const ScriptKeyEvent &a, const ScriptKeyEvent &b) { return a.frame < b.frame; });
+    return true;
+}
+
+bool parse_shot_frames(const std::string &spec, std::vector<int> &out) {
+    size_t pos = 0;
+    while (pos < spec.size()) {
+        size_t comma = spec.find(',', pos);
+        std::string item = spec.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+        pos = (comma == std::string::npos) ? spec.size() : comma + 1;
+        if (item.empty()) continue;
+        int f = std::atoi(item.c_str());
+        if (f > 0) out.push_back(f);
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return true;
+}
+
+std::string make_shot_frame_path(const std::string &base, int frame) {
+    std::string suffix = "_f" + std::to_string(frame) + ".png";
+    if (base.size() >= 4) {
+        std::string tail = base.substr(base.size() - 4);
+        for (char &c : tail) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (tail == ".png") {
+            return base.substr(0, base.size() - 4) + suffix;
+        }
+    }
+    return base + suffix;
+}
+
 void print_usage(const char *prog) {
     std::cout
         << "Tandy 2000 / Tandy 2000HD Verilator Simulator\n"
@@ -493,6 +662,8 @@ void print_usage(const char *prog) {
         << "  --frames <N>              Stop after N completed video frames\n"
         << "  --stop-on-hlt             Stop when CPU executes HLT\n"
         << "  --screenshot <out.png>    Save final captured frame as PNG\n"
+        << "  --shot-frames <f1,f2,...> Save intermediate frames as <base>_f<N>.png\n"
+        << "  --keys <f:tok,...>        Inject timed PS/2 keystrokes (e.g. 30:a,40:enter)\n"
         << "  --wav <out.wav>           Record stereo 16-bit PCM audio to WAV\n"
         << "  --trace <out.vcd>         Write VCD waveform trace (requires TRACE=1 build)\n"
         << "  --log-io                  Log all I/O accesses\n"
@@ -540,6 +711,8 @@ int main(int argc, char **argv) {
     std::string screenshot_path;
     std::string wav_path;
     std::string trace_path;
+    std::vector<ScriptKeyEvent> script_keys;
+    std::vector<int> shot_frames;
 
     bool log_io = false;
     bool log_fdc = false;
@@ -611,6 +784,10 @@ int main(int argc, char **argv) {
             stop_on_hlt = true;
         } else if (arg == "--screenshot") {
             screenshot_path = need_val("--screenshot");
+        } else if (arg == "--shot-frames") {
+            parse_shot_frames(need_val("--shot-frames"), shot_frames);
+        } else if (arg == "--keys") {
+            if (!parse_script_keys(need_val("--keys"), script_keys)) return 1;
         } else if (arg == "--wav") {
             wav_path = need_val("--wav");
         } else if (arg == "--trace") {
@@ -859,6 +1036,9 @@ int main(int argc, char **argv) {
 
     uint16_t ps2_key_reg = 0;
     uint32_t ps2_mouse_reg = 0;
+    size_t script_key_idx = 0;
+    uint64_t last_script_key_cyc = 0;
+    size_t shot_frame_idx = 0;
     uint64_t cycles = 0;
     bool paused = false;
     bool running = true;
@@ -1149,6 +1329,19 @@ int main(int argc, char **argv) {
         }
 #endif
 
+        // Inject timed PS/2 keystrokes (works in headless and GUI modes)
+        if (script_key_idx < script_keys.size() &&
+            frames >= script_keys[script_key_idx].frame &&
+            (cycles - last_script_key_cyc) >= 20000ULL) {
+            const ScriptKeyEvent &ev = script_keys[script_key_idx++];
+            ps2_key_reg = static_cast<uint16_t>(((ps2_key_reg ^ (1U << 10)) & (1U << 10)) |
+                                                (ev.press ? (1U << 9) : 0U) |
+                                                (ev.ext ? (1U << 8) : 0U) |
+                                                ev.sc);
+            dut->ps2_key = ps2_key_reg;
+            last_script_key_cyc = cycles;
+        }
+
         tick();
         cycles++;
 
@@ -1203,6 +1396,15 @@ int main(int argc, char **argv) {
                     active_w = (max_line_w > 680) ? 800 : 640;
                     active_h = FB_MAX_H;
                     frames++;
+                    if (!screenshot_path.empty() && shot_frame_idx < shot_frames.size() &&
+                        frames == shot_frames[shot_frame_idx]) {
+                        std::string fp = make_shot_frame_path(screenshot_path, frames);
+                        if (write_png_cropped(fp, FB_MAX_W, active_w, active_h, fb)) {
+                            std::cout << "Screenshot written: " << fp
+                                      << " (" << active_w << "x" << active_h << ")\n";
+                        }
+                        shot_frame_idx++;
+                    }
 #ifdef USE_SDL2
                     if (use_gui) {
                         process_ui_and_sdl();

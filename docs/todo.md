@@ -62,3 +62,23 @@ Living checklist of completed baseline features and planned work across FPGA har
   - In-app blank 10 MB / 20 MB HD image creation.
   - Optional serial / I/O log pane.
 - [ ] Keep `Readme.md` synchronized with codebase updates (e.g., update the automated regression test count from `14` to `15`).
+
+## 7. Diagnostic Test Findings (`T2KDIAG.IMD`)
+
+Tested in Verilator (`Vtandy2k_sim --headless`, Rev 2 BIOS, 256 KB RAM) using `DOS02113.IMD` (Drive A:) and `T2KDIAG.IMD` (Drive B:), plus a `"TANDY2.0"`-seeded 10 MB WD1010 image for HD diagnostics. (Note: MS-DOS 2.11 `COMMAND.COM` requires `B:` + `CD \DIAG` + `<exe>` rather than `B:\DIAG\<exe>`.)
+
+### Passing / Working
+- [x] `PVER.EXE`: Reports `New style processor being used`.
+- [x] `PITT.OBJ` (8253-5 PIT Test v.09, Auto Mode): Program Test passed (`COUNTER_0` LSB/MSB, `COUNTER_1` LSB/MSB, `COUNTER_2` LSB; MSB not used). Output Test generated `COUNTER_0` sound bursts (`COUNTER_1` failed as expected without an external DB-25 loopback jumper on pins 2-3, 4-5, 6-8-20).
+- [x] `HIRES.EXE` (v2.02.00): Detected board (`Revport is 02`), `A - Color Bars` rendered 8-color 640×400 vertical bars with live palette rotation across all 3 planes, and `B - Memory Test` (`A` all planes, `S` short modified-address test) ran cleanly with no errors reported.
+- [x] `V9007.OBJ` (CRT9007 Video Test V2.0, Auto Mode): Passed Full Screen, Character Font Memory Test, Alpha/Numeric Characters Test, and switched cleanly to **800×400** 10-dot/char mode with reverse video.
+- [x] `DIAG2000.OBJ` (I/O Test Program Rev F1.0a): Interrupt Test passed FDC stage (`FDC int. test in progress...: good .`); Port R/W Test (`P → A`) passed `ICC0 (8259) FF/FF Good`, `ICC1 (8259) FF/FF Good`, `PIT (8253) FF/FF Good`, and `PIO (8255) Outputting to Port-A = 55`.
+- [x] `HDDIAG.EXE` (7/27/84, 10 MB HD): `Task Register test in progress` → `Test passes`, entered menu cleanly (literal ANSI escapes because `ANSI.SYS` was not loaded in the minimal boot image).
+- [x] `JHDSYS.EXE` (Apr 2, 1984, 10 MB HD): Passed banner, Drive C selection, `RESTORING THE SELECTED DRIVE TO CYL 0`, Seek prompt (`000 - 305`), and Task Register Single Test (`TASK REGISTER TEST PASSES.`).
+- [x] `MOUSE.EXE` (v1.0): Reset/status handshake (`0x02FF`/`0x02FD`/`0x02FE`) completed cleanly and reached startup `Enter Date (mm/dd)` prompt.
+
+### Open Issues / Follow-Ups Discovered
+- [ ] **`MEMTST.EXE` keyboard polling past splash screen**: Splash renders cleanly (`Press <ENTER> to continue`), but scripted `enter` did not advance. `MEMTST.EXE` polls `IN AL, 0x52` directly (`0xa226`) expecting scancode `0x1C`/`0x57` without writing PPI Port C (`0x0054`), while `IO.SYS`'s printer check (`0x3db5`) leaves `0x0054 = 0x01` (`pb_sel = 2'b00`, `LPINEN`) rather than `0x03` (`KBDINEN`). Investigate whether `MEMTST.EXE`'s `PIC1` mask toggling (`0x0072 = 0xDC/0xDD`) interacts with `tandy2k_kbd.sv` / `i8255a_ppi.sv` when polling `0x0052`.
+- [ ] **Complete interactive diagnostic passes**: Run full `MOUSE.EXE` RTC set/read & motion test, `DIAG2000.OBJ` keyboard/memory/beeper tests, `JHDSYS.EXE`/`HDDIAG.EXE` sector read/write tests, and `PITT.OBJ` Output Test with simulated RS-232 loopback.
+- [ ] **`dbg_bus_addr` odd-byte port logging**: `dbg_bus_addr` in `rtl/tandy2k_top.sv` is `{data_m_addr, 1'b0}`, so `sim_main.cpp --log-io` prints odd-byte ports (e.g., `0x02FF`, `0x02FD`) masked to their even word address (`0x02FE`, `0x02FC`). Expose `io_be[1]` (or A0) if exact byte-port logging is needed.
+
