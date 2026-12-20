@@ -1,0 +1,1288 @@
+//============================================================================
+//  Tandy 2000 / Tandy 2000HD - Verilator C++ Simulation Harness (SDL2 GUI)
+//
+//  Supports:
+//    --bios <file>             Load 8 KB interleaved BIOS ROM (boot.rom)
+//    --rom-lo <u48> --rom-hi <u47>  Auto-interleave 4 KB even/odd BIOS ROMs
+//    --fdd0 <file>             Mount Floppy A: (.img/.dsk or .imd)
+//    --fdd1 <file>             Mount Floppy B: (.img/.dsk or .imd)
+//    --fdd0-ro / --fdd1-ro     Mount Floppy A:/B: read-only
+//    --hdd <file>              Mount WD1010 Hard Disk C: (10 MB / 20 MB raw)
+//    --hdd-ro                  Mount Hard Disk C: read-only
+//    --ram <128..896>          System RAM size in KB (default: 768)
+//    --no-hdc                  Disable Tandy 2000HD WD1010 HDC
+//    --gui / --headless        Enable SDL2 GUI (default if built with SDL2)
+//    --no-imgui                Disable Dear ImGui overlay in GUI mode
+//    --no-audio                Disable SDL2 audio output
+//    --audio-rate <Hz>         Audio sample rate (default: 48000)
+//    --scale <N>               Initial window scale factor (default: 1)
+//    --monitor <color|green|amber>  Monitor phosphor mode (default: color)
+//    --scanlines               Enable CRT scanline overlay
+//    --grab-mouse              Capture mouse on startup
+//    --cycles <N>              Max clk_sys cycles (0 = unlimited in GUI)
+//    --frames <N>              Stop after N completed video frames
+//    --stop-on-hlt             Stop when CPU executes HLT
+//    --screenshot <out.png>    Save final captured frame as PNG
+//    --wav <out.wav>           Record stereo 16-bit PCM audio to WAV
+//    --trace <out.vcd>         Write VCD waveform trace (if built with TRACE=1)
+//    --log-io / --log-fdc / --log-hdc / --log-vpac  Subsystem trace logs
+//============================================================================
+
+#include <algorithm>
+#include <cctype>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#ifdef USE_LIBPNG
+#include <png.h>
+#endif
+
+#include "Vtandy2k_top.h"
+#include "verilated.h"
+#ifdef USE_TRACE
+#include "verilated_vcd_c.h"
+#endif
+#ifdef USE_SDL2
+#include "sdl_frontend.hpp"
+#endif
+
+static uint64_t g_sim_time = 0;
+double sc_time_stamp() { return static_cast<double>(g_sim_time); }
+
+namespace {
+
+constexpr uint64_t CLK_SYS_HZ = 56000000ULL;
+constexpr int FB_MAX_W = 800;
+constexpr int FB_MAX_H = 400;
+
+uint8_t to_bcd(int v) {
+    if (v < 0) v = 0;
+    if (v > 99) v = 99;
+    return static_cast<uint8_t>(((v / 10) << 4) | (v % 10));
+}
+
+void fill_host_rtc(uint32_t &w0, uint32_t &w1, uint32_t &w2, bool toggle) {
+    std::time_t now = std::time(nullptr);
+    std::tm *lt = std::localtime(&now);
+    if (!lt) {
+        w0 = 0;
+        w1 = 0;
+        w2 = toggle ? 1U : 0U;
+        return;
+    }
+    uint8_t sec  = to_bcd(lt->tm_sec % 60);
+    uint8_t min  = to_bcd(lt->tm_min % 60);
+    uint8_t hour = to_bcd(lt->tm_hour % 24);
+    uint8_t day  = to_bcd(lt->tm_mday);
+    uint8_t mon  = to_bcd(lt->tm_mon + 1);
+    uint8_t year = to_bcd(lt->tm_year % 100);
+    uint8_t dow  = static_cast<uint8_t>(lt->tm_wday & 7);
+    w0 = static_cast<uint32_t>(sec)
+       | (static_cast<uint32_t>(min) << 8)
+       | (static_cast<uint32_t>(hour) << 16)
+       | (static_cast<uint32_t>(day) << 24);
+    w1 = static_cast<uint32_t>(mon)
+       | (static_cast<uint32_t>(year) << 8)
+       | (static_cast<uint32_t>(dow) << 16);
+    w2 = toggle ? 1U : 0U;
+}
+
+bool read_file(const std::string &path, std::vector<uint8_t> &out) {
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f) {
+        std::cerr << "Error: cannot open file: " << path << "\n";
+        return false;
+    }
+    std::streamsize sz = f.tellg();
+    if (sz < 0) {
+        std::cerr << "Error: invalid file size: " << path << "\n";
+        return false;
+    }
+    f.seekg(0, std::ios::beg);
+    out.resize(static_cast<size_t>(sz));
+    if (sz > 0 && !f.read(reinterpret_cast<char *>(out.data()), sz)) {
+        std::cerr << "Error: failed reading file: " << path << "\n";
+        return false;
+    }
+    return true;
+}
+
+bool write_file(const std::string &path, const std::vector<uint8_t> &data) {
+    std::ofstream f(path, std::ios::binary);
+    if (!f) {
+        std::cerr << "Error: cannot open file for writing: " << path << "\n";
+        return false;
+    }
+    if (!data.empty() && !f.write(reinterpret_cast<const char *>(data.data()),
+                                  static_cast<std::streamsize>(data.size()))) {
+        std::cerr << "Error: failed writing file: " << path << "\n";
+        return false;
+    }
+    return true;
+}
+
+bool ends_with_ci(const std::string &s, const std::string &suffix) {
+    if (s.size() < suffix.size()) return false;
+    const size_t off = s.size() - suffix.size();
+    for (size_t i = 0; i < suffix.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(s[off + i])) !=
+            std::tolower(static_cast<unsigned char>(suffix[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Decode Dave Dunfield ImageDisk (.IMD) to raw linear 512-byte sector image
+bool decode_imd_to_raw(const std::vector<uint8_t> &imd, std::vector<uint8_t> &raw) {
+    if (imd.size() < 5 || imd[0] != 'I' || imd[1] != 'M' || imd[2] != 'D' || imd[3] != ' ') {
+        return false;
+    }
+
+    size_t pos = 0;
+    while (pos < imd.size() && imd[pos] != 0x1A) pos++;
+    if (pos >= imd.size()) return false;
+    pos++; // skip 0x1A terminator
+
+    struct SectorRec {
+        uint8_t cyl, head, sec;
+        std::vector<uint8_t> data;
+    };
+    std::vector<SectorRec> sectors;
+    int max_cyl = 0, max_head = 0, max_spt = 0;
+
+    while (pos + 5 <= imd.size()) {
+        uint8_t cyl       = imd[pos + 1];
+        uint8_t head_byte = imd[pos + 2];
+        uint8_t nsec      = imd[pos + 3];
+        uint8_t ssize     = imd[pos + 4];
+        pos += 5;
+
+        uint8_t head = head_byte & 0x3F;
+        bool has_cmap = (head_byte & 0x80) != 0;
+        bool has_hmap = (head_byte & 0x40) != 0;
+        size_t sec_bytes = (ssize <= 6) ? (128ULL << ssize) : 512ULL;
+
+        if (pos + nsec > imd.size()) break;
+        std::vector<uint8_t> smap(imd.begin() + static_cast<ptrdiff_t>(pos),
+                                  imd.begin() + static_cast<ptrdiff_t>(pos + nsec));
+        pos += nsec;
+        if (has_cmap) {
+            if (pos + nsec > imd.size()) break;
+            pos += nsec;
+        }
+        if (has_hmap) {
+            if (pos + nsec > imd.size()) break;
+            pos += nsec;
+        }
+
+        if (nsec > 0) {
+            if (cyl > max_cyl) max_cyl = cyl;
+            if (head > max_head) max_head = head;
+            if (nsec > max_spt) max_spt = nsec;
+        }
+
+        for (uint8_t i = 0; i < nsec && pos < imd.size(); ++i) {
+            uint8_t stype = imd[pos++];
+            std::vector<uint8_t> buf(sec_bytes, 0x00);
+            if (stype == 0) {
+                // unavailable sector
+            } else if (stype == 1 || stype == 3 || stype == 5 || stype == 7) {
+                if (pos + sec_bytes > imd.size()) break;
+                buf.assign(imd.begin() + static_cast<ptrdiff_t>(pos),
+                           imd.begin() + static_cast<ptrdiff_t>(pos + sec_bytes));
+                pos += sec_bytes;
+            } else if (stype == 2 || stype == 4 || stype == 6 || stype == 8) {
+                if (pos >= imd.size()) break;
+                uint8_t fill = imd[pos++];
+                buf.assign(sec_bytes, fill);
+            } else {
+                break;
+            }
+            sectors.push_back({cyl, head, smap[i], std::move(buf)});
+        }
+    }
+
+    int cyls  = (max_cyl >= 44) ? 80 : 40;
+    int heads = (max_head > 0) ? 2 : 1;
+    int spt   = (max_spt > 0) ? max_spt : 9;
+
+    const size_t total_secs = static_cast<size_t>(cyls) * static_cast<size_t>(heads) * static_cast<size_t>(spt);
+    raw.assign(total_secs * 512ULL, 0xF6);
+
+    for (const auto &s : sectors) {
+        if (s.sec == 0 || s.cyl >= cyls || s.head >= heads || s.sec > spt) continue;
+        size_t lba = (static_cast<size_t>(s.cyl) * static_cast<size_t>(heads) + static_cast<size_t>(s.head)) *
+                     static_cast<size_t>(spt) + static_cast<size_t>(s.sec - 1);
+        size_t dst = lba * 512ULL;
+        if (dst < raw.size()) {
+            size_t n = std::min<size_t>(512ULL, std::min(s.data.size(), raw.size() - dst));
+            std::copy_n(s.data.begin(), n, raw.begin() + static_cast<ptrdiff_t>(dst));
+        }
+    }
+    return !sectors.empty();
+}
+
+int ram_kb_to_sel(int kb) {
+    if (kb <= 128) return 0;
+    if (kb <= 256) return 1;
+    if (kb <= 384) return 2;
+    if (kb <= 512) return 3;
+    if (kb <= 640) return 4;
+    if (kb <= 768) return 5;
+    return 6;
+}
+
+#ifdef USE_LIBPNG
+bool write_png_cropped(const std::string &path, int stride_w, int out_w, int out_h,
+                       const std::vector<uint8_t> &rgb) {
+    FILE *fp = std::fopen(path.c_str(), "wb");
+    if (!fp) {
+        std::cerr << "Error: cannot open PNG output: " << path << "\n";
+        return false;
+    }
+    png_structp png_ptr = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
+    if (!png_ptr) {
+        std::fclose(fp);
+        return false;
+    }
+    png_infop info_ptr = png_create_info_struct(png_ptr);
+    if (!info_ptr) {
+        png_destroy_write_struct(&png_ptr, nullptr);
+        std::fclose(fp);
+        return false;
+    }
+    if (setjmp(png_jmpbuf(png_ptr))) {
+        png_destroy_write_struct(&png_ptr, &info_ptr);
+        std::fclose(fp);
+        return false;
+    }
+    png_init_io(png_ptr, fp);
+    png_set_IHDR(png_ptr, info_ptr, out_w, out_h, 8, PNG_COLOR_TYPE_RGB,
+                 PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+    png_write_info(png_ptr, info_ptr);
+
+    std::vector<png_bytep> rows(static_cast<size_t>(out_h));
+    for (int y = 0; y < out_h; ++y) {
+        rows[static_cast<size_t>(y)] =
+            const_cast<png_bytep>(&rgb[static_cast<size_t>(y) * stride_w * 3]);
+    }
+    png_write_image(png_ptr, rows.data());
+    png_write_end(png_ptr, nullptr);
+    png_destroy_write_struct(&png_ptr, &info_ptr);
+    std::fclose(fp);
+    return true;
+}
+#else
+// Zero-dependency RFC 2083 PNG writer (uncompressed zlib stored blocks)
+uint32_t png_crc32(const uint8_t *data, size_t len) {
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; ++i) {
+        c ^= data[i];
+        for (int k = 0; k < 8; ++k) {
+            c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+        }
+    }
+    return c ^ 0xFFFFFFFFu;
+}
+
+void append_be32(std::vector<uint8_t> &buf, uint32_t v) {
+    buf.push_back(static_cast<uint8_t>((v >> 24) & 0xFF));
+    buf.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+    buf.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+    buf.push_back(static_cast<uint8_t>(v & 0xFF));
+}
+
+void append_png_chunk(std::vector<uint8_t> &out, const char type[4],
+                      const std::vector<uint8_t> &payload) {
+    append_be32(out, static_cast<uint32_t>(payload.size()));
+    size_t type_pos = out.size();
+    out.insert(out.end(), type, type + 4);
+    out.insert(out.end(), payload.begin(), payload.end());
+    append_be32(out, png_crc32(out.data() + type_pos, 4 + payload.size()));
+}
+
+bool write_png_cropped(const std::string &path, int stride_w, int out_w, int out_h,
+                       const std::vector<uint8_t> &rgb) {
+    const size_t row_bytes = static_cast<size_t>(out_w) * 3;
+    std::vector<uint8_t> raw;
+    raw.reserve(static_cast<size_t>(out_h) * (row_bytes + 1));
+    for (int y = 0; y < out_h; ++y) {
+        raw.push_back(0x00);
+        const uint8_t *row = &rgb[static_cast<size_t>(y) * stride_w * 3];
+        raw.insert(raw.end(), row, row + row_bytes);
+    }
+
+    std::vector<uint8_t> zstream;
+    zstream.reserve(raw.size() + (raw.size() / 65535 + 1) * 5 + 6);
+    zstream.push_back(0x78);
+    zstream.push_back(0x01);
+
+    uint32_t s1 = 1, s2 = 0;
+    for (uint8_t b : raw) {
+        s1 = (s1 + b) % 65521u;
+        s2 = (s2 + s1) % 65521u;
+    }
+
+    size_t pos = 0;
+    while (pos < raw.size()) {
+        size_t chunk = std::min<size_t>(65535u, raw.size() - pos);
+        uint8_t bfinal = (pos + chunk == raw.size()) ? 0x01u : 0x00u;
+        uint16_t len = static_cast<uint16_t>(chunk);
+        uint16_t nlen = static_cast<uint16_t>(~len);
+        zstream.push_back(bfinal);
+        zstream.push_back(static_cast<uint8_t>(len & 0xFF));
+        zstream.push_back(static_cast<uint8_t>((len >> 8) & 0xFF));
+        zstream.push_back(static_cast<uint8_t>(nlen & 0xFF));
+        zstream.push_back(static_cast<uint8_t>((nlen >> 8) & 0xFF));
+        zstream.insert(zstream.end(), raw.begin() + static_cast<ptrdiff_t>(pos),
+                       raw.begin() + static_cast<ptrdiff_t>(pos + chunk));
+        pos += chunk;
+    }
+    append_be32(zstream, (s2 << 16) | s1);
+
+    std::vector<uint8_t> png;
+    static const uint8_t sig[8] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+    png.insert(png.end(), sig, sig + 8);
+
+    std::vector<uint8_t> ihdr;
+    append_be32(ihdr, static_cast<uint32_t>(out_w));
+    append_be32(ihdr, static_cast<uint32_t>(out_h));
+    ihdr.push_back(8);
+    ihdr.push_back(2);
+    ihdr.push_back(0);
+    ihdr.push_back(0);
+    ihdr.push_back(0);
+    append_png_chunk(png, "IHDR", ihdr);
+    append_png_chunk(png, "IDAT", zstream);
+    append_png_chunk(png, "IEND", {});
+
+    return write_file(path, png);
+}
+#endif
+
+bool write_wav(const std::string &path, int sample_rate, const std::vector<int16_t> &stereo_samples) {
+    std::ofstream f(path, std::ios::binary);
+    if (!f) {
+        std::cerr << "Error: cannot open WAV output: " << path << "\n";
+        return false;
+    }
+    const uint32_t data_bytes = static_cast<uint32_t>(stereo_samples.size() * sizeof(int16_t));
+    const uint32_t riff_size  = 36u + data_bytes;
+    const uint16_t channels   = 2u;
+    const uint16_t bits       = 16u;
+    const uint32_t byte_rate  = static_cast<uint32_t>(sample_rate) * channels * (bits / 8u);
+    const uint16_t block_align = channels * (bits / 8u);
+    const uint32_t fmt_size   = 16u;
+    const uint16_t audio_fmt  = 1u;
+
+    f.write("RIFF", 4);
+    f.write(reinterpret_cast<const char *>(&riff_size), 4);
+    f.write("WAVEfmt ", 8);
+    f.write(reinterpret_cast<const char *>(&fmt_size), 4);
+    f.write(reinterpret_cast<const char *>(&audio_fmt), 2);
+    f.write(reinterpret_cast<const char *>(&channels), 2);
+    uint32_t sr = static_cast<uint32_t>(sample_rate);
+    f.write(reinterpret_cast<const char *>(&sr), 4);
+    f.write(reinterpret_cast<const char *>(&byte_rate), 4);
+    f.write(reinterpret_cast<const char *>(&block_align), 2);
+    f.write(reinterpret_cast<const char *>(&bits), 2);
+    f.write("data", 4);
+    f.write(reinterpret_cast<const char *>(&data_bytes), 4);
+    if (!stereo_samples.empty()) {
+        f.write(reinterpret_cast<const char *>(stereo_samples.data()), data_bytes);
+    }
+    return f.good();
+}
+
+struct VirtualDrive {
+    std::string path;
+    std::vector<uint8_t> data;
+    bool mounted = false;
+    bool readonly = false;
+    bool dirty = false;
+    bool imd_decoded = false;
+
+    bool load(const std::string &p, bool ro, std::string &msg) {
+        std::vector<uint8_t> raw_in;
+        if (!read_file(p, raw_in)) {
+            msg = "Failed to open: " + p;
+            return false;
+        }
+        if (ends_with_ci(p, ".imd") ||
+            (raw_in.size() >= 4 && raw_in[0] == 'I' && raw_in[1] == 'M' &&
+             raw_in[2] == 'D' && raw_in[3] == ' ')) {
+            std::vector<uint8_t> decoded;
+            if (!decode_imd_to_raw(raw_in, decoded)) {
+                msg = "Failed to decode IMD: " + p;
+                return false;
+            }
+            data = std::move(decoded);
+            imd_decoded = true;
+            readonly = true; // Never overwrite original .IMD file
+            msg = "Mounted IMD (" + std::to_string(data.size() / 1024U) + " KB, RO): " + p;
+        } else {
+            data = std::move(raw_in);
+            imd_decoded = false;
+            readonly = ro;
+            msg = "Mounted (" + std::to_string(data.size() / 1024U) + " KB" +
+                  (readonly ? ", RO" : "") + "): " + p;
+        }
+        path = p;
+        mounted = true;
+        dirty = false;
+        return true;
+    }
+
+    bool flush_if_dirty() {
+        if (!mounted || !dirty || readonly || imd_decoded || path.empty()) return true;
+        if (write_file(path, data)) {
+            std::cout << "Saved modified image: " << path << "\n";
+            dirty = false;
+            return true;
+        }
+        return false;
+    }
+
+    void eject() {
+        flush_if_dirty();
+        path.clear();
+        data.clear();
+        mounted = false;
+        readonly = false;
+        dirty = false;
+        imd_decoded = false;
+    }
+};
+
+void print_usage(const char *prog) {
+    std::cout
+        << "Tandy 2000 / Tandy 2000HD Verilator Simulator\n"
+        << "Usage: " << prog << " (--bios <boot.rom> | --rom-lo <u48> --rom-hi <u47>) [options]\n\n"
+        << "Machine & Media:\n"
+        << "  --bios <file>             8 KB interleaved BIOS ROM (rev2_fc000_fe000.img / boot.rom)\n"
+        << "  --rom-lo <u48>            4 KB even BIOS ROM (U48)\n"
+        << "  --rom-hi <u47>            4 KB odd BIOS ROM (U47)\n"
+        << "  --fdd0 <file>             Mount Floppy A: (.img/.dsk or .imd)\n"
+        << "  --fdd1 <file>             Mount Floppy B: (.img/.dsk or .imd)\n"
+        << "  --fdd0-ro / --fdd1-ro     Mount Floppy A:/B: read-only\n"
+        << "  --hdd <file>              Mount WD1010 Hard Disk C: (10 MB / 20 MB raw)\n"
+        << "  --hdd-ro                  Mount Hard Disk C: read-only\n"
+        << "  --ram <KB>                RAM size: 128,256,384,512,640,768,896 (default: 768)\n"
+        << "  --no-hdc                  Disable Tandy 2000HD WD1010 HDC\n\n"
+        << "Display & Audio:\n"
+        << "  --gui                     Run with SDL2 GUI (default when compiled with SDL2)\n"
+        << "  --headless                Run without SDL2 window or audio\n"
+        << "  --no-imgui                Disable Dear ImGui overlay\n"
+        << "  --no-audio                Disable SDL2 audio\n"
+        << "  --audio-rate <Hz>         Audio sample rate (default: 48000)\n"
+        << "  --scale <N>               Initial window scale factor (default: 1)\n"
+        << "  --monitor <mode>          color (CM-1), green (VM-1), or amber\n"
+        << "  --scanlines               Enable CRT scanline overlay\n"
+        << "  --grab-mouse              Capture mouse immediately\n\n"
+        << "Run Control & Output:\n"
+        << "  --cycles <N>              Max 56 MHz cycles (0 = unlimited in GUI)\n"
+        << "  --frames <N>              Stop after N completed video frames\n"
+        << "  --stop-on-hlt             Stop when CPU executes HLT\n"
+        << "  --screenshot <out.png>    Save final captured frame as PNG\n"
+        << "  --wav <out.wav>           Record stereo 16-bit PCM audio to WAV\n"
+        << "  --trace <out.vcd>         Write VCD waveform trace (requires TRACE=1 build)\n"
+        << "  --log-io                  Log all I/O accesses\n"
+        << "  --log-fdc                 Log 8272A FDC I/O (0x0030-0x0033, 0x0080, 0x0004)\n"
+        << "  --log-hdc                 Log WD1010 HDC I/O (0x026C, 0x0270-0x027F)\n"
+        << "  --log-vpac                Log CRT9007 VPAC I/O (0x0100-0x01AF)\n"
+        << "  --help                    Show this help message\n";
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    Verilated::commandArgs(argc, argv);
+
+    std::string bios_path;
+    std::string rom_lo_path;
+    std::string rom_hi_path;
+    std::string fdd_path[2];
+    bool fdd_ro[2] = {false, false};
+    std::string hdd_path;
+    bool hdd_ro = false;
+
+    int ram_kb = 768;
+    bool hdc_en = true;
+
+#ifdef USE_SDL2
+    bool use_gui = true;
+#else
+    bool use_gui = false;
+#endif
+    bool enable_imgui = true;
+    bool enable_audio = true;
+    int audio_rate = 48000;
+    int scale = 1;
+    int monitor_mode = 0;
+    bool aspect_4_3 = true;
+    bool scanlines = false;
+    bool grab_mouse = false;
+
+    bool cycles_explicit = false;
+    uint64_t max_cycles = 0;
+    int max_frames = 0;
+    bool stop_on_hlt = false;
+
+    std::string screenshot_path;
+    std::string wav_path;
+    std::string trace_path;
+
+    bool log_io = false;
+    bool log_fdc = false;
+    bool log_hdc = false;
+    bool log_vpac = false;
+
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        auto need_val = [&](const char *flag) -> std::string {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: missing argument for " << flag << "\n";
+                std::exit(1);
+            }
+            return argv[++i];
+        };
+
+        if (arg == "--help" || arg == "-h") {
+            print_usage(argv[0]);
+            return 0;
+        } else if (arg == "--bios") {
+            bios_path = need_val("--bios");
+        } else if (arg == "--rom-lo") {
+            rom_lo_path = need_val("--rom-lo");
+        } else if (arg == "--rom-hi") {
+            rom_hi_path = need_val("--rom-hi");
+        } else if (arg == "--fdd0") {
+            fdd_path[0] = need_val("--fdd0");
+        } else if (arg == "--fdd1") {
+            fdd_path[1] = need_val("--fdd1");
+        } else if (arg == "--fdd0-ro") {
+            fdd_ro[0] = true;
+        } else if (arg == "--fdd1-ro") {
+            fdd_ro[1] = true;
+        } else if (arg == "--hdd") {
+            hdd_path = need_val("--hdd");
+        } else if (arg == "--hdd-ro") {
+            hdd_ro = true;
+        } else if (arg == "--ram") {
+            ram_kb = std::atoi(need_val("--ram").c_str());
+        } else if (arg == "--no-hdc") {
+            hdc_en = false;
+        } else if (arg == "--gui") {
+            use_gui = true;
+        } else if (arg == "--headless") {
+            use_gui = false;
+        } else if (arg == "--no-imgui") {
+            enable_imgui = false;
+        } else if (arg == "--no-audio") {
+            enable_audio = false;
+        } else if (arg == "--audio-rate") {
+            audio_rate = std::atoi(need_val("--audio-rate").c_str());
+        } else if (arg == "--scale") {
+            scale = std::max(1, std::atoi(need_val("--scale").c_str()));
+        } else if (arg == "--monitor") {
+            std::string m = need_val("--monitor");
+            if (m == "green" || m == "vm1") monitor_mode = 1;
+            else if (m == "amber") monitor_mode = 2;
+            else monitor_mode = 0;
+        } else if (arg == "--scanlines") {
+            scanlines = true;
+        } else if (arg == "--grab-mouse") {
+            grab_mouse = true;
+        } else if (arg == "--cycles") {
+            max_cycles = std::strtoull(need_val("--cycles").c_str(), nullptr, 10);
+            cycles_explicit = true;
+        } else if (arg == "--frames") {
+            max_frames = std::atoi(need_val("--frames").c_str());
+        } else if (arg == "--stop-on-hlt") {
+            stop_on_hlt = true;
+        } else if (arg == "--screenshot") {
+            screenshot_path = need_val("--screenshot");
+        } else if (arg == "--wav") {
+            wav_path = need_val("--wav");
+        } else if (arg == "--trace") {
+            trace_path = need_val("--trace");
+        } else if (arg == "--log-io") {
+            log_io = true;
+        } else if (arg == "--log-fdc") {
+            log_fdc = true;
+        } else if (arg == "--log-hdc") {
+            log_hdc = true;
+        } else if (arg == "--log-vpac") {
+            log_vpac = true;
+        } else {
+            std::cerr << "Error: unknown option: " << arg << "\n";
+            print_usage(argv[0]);
+            return 1;
+        }
+    }
+
+#ifndef USE_SDL2
+    if (use_gui) {
+        std::cerr << "Warning: built without SDL2 support; falling back to headless mode.\n";
+        use_gui = false;
+    }
+#endif
+
+    if (!use_gui && !cycles_explicit && max_frames == 0) {
+        max_cycles = 5000000ULL;
+    }
+
+    // Load BIOS ROM
+    std::vector<uint8_t> bios_rom;
+    std::string bios_label;
+    if (!bios_path.empty()) {
+        if (!read_file(bios_path, bios_rom)) return 1;
+        bios_label = bios_path;
+    } else if (!rom_lo_path.empty() && !rom_hi_path.empty()) {
+        std::vector<uint8_t> lo, hi;
+        if (!read_file(rom_lo_path, lo) || !read_file(rom_hi_path, hi)) return 1;
+        size_t n = std::min(lo.size(), hi.size());
+        bios_rom.resize(n * 2);
+        for (size_t i = 0; i < n; ++i) {
+            bios_rom[i * 2 + 0] = lo[i];
+            bios_rom[i * 2 + 1] = hi[i];
+        }
+        bios_label = rom_lo_path + " + " + rom_hi_path;
+    } else {
+        std::cerr << "Error: BIOS ROM required. Pass --bios <boot.rom> or --rom-lo <u48> --rom-hi <u47>.\n\n";
+        print_usage(argv[0]);
+        return 1;
+    }
+
+    if (bios_rom.size() != 8192) {
+        std::cerr << "Warning: expected 8192-byte Tandy 2000 BIOS ROM, got " << bios_rom.size() << " bytes.\n";
+    }
+
+    // Load virtual drives (0=Floppy A:, 1=Floppy B:, 2=HD C:)
+    VirtualDrive drives[3];
+    std::string toast_msg;
+    for (int d = 0; d < 2; ++d) {
+        if (!fdd_path[d].empty()) {
+            std::string msg;
+            if (!drives[d].load(fdd_path[d], fdd_ro[d], msg)) {
+                std::cerr << "Error: " << msg << "\n";
+                return 1;
+            }
+            std::cout << "FD" << char('A' + d) << ": " << msg << "\n";
+        }
+    }
+    if (!hdd_path.empty()) {
+        std::string msg;
+        if (!drives[2].load(hdd_path, hdd_ro, msg)) {
+            std::cerr << "Error: " << msg << "\n";
+            return 1;
+        }
+        std::cout << "HDC: " << msg << "\n";
+    }
+
+    // Create DUT
+    Vtandy2k_top *dut = new Vtandy2k_top();
+
+#ifdef USE_TRACE
+    VerilatedVcdC *tfp = nullptr;
+    if (!trace_path.empty()) {
+        Verilated::traceEverOn(true);
+        tfp = new VerilatedVcdC();
+        dut->trace(tfp, 99);
+        tfp->open(trace_path.c_str());
+        std::cout << "Tracing VCD to: " << trace_path << "\n";
+    }
+#endif
+
+    // Initialize inputs
+    dut->clk_sys        = 0;
+    dut->reset          = 1;
+    dut->ioctl_download = 0;
+    dut->ioctl_index    = 0;
+    dut->ioctl_addr     = 0;
+    dut->ioctl_dout     = 0;
+    dut->ioctl_wr       = 0;
+    dut->ps2_key        = 0;
+    dut->ps2_mouse      = 0;
+    dut->rtc[0]         = 0;
+    dut->rtc[1]         = 0;
+    dut->rtc[2]         = 0;
+    dut->ram_size_sel   = ram_kb_to_sel(ram_kb);
+    dut->hdc_en         = hdc_en ? 1 : 0;
+    dut->speaker_mute   = 0;
+    dut->ext_ram_rdata  = 0;
+    dut->ext_ram_ack    = 0;
+    dut->uart_rxd       = 1;
+    dut->uart_cts_n     = 0;
+    dut->uart_dsr_n     = 0;
+    dut->uart_ri        = 0;
+    dut->uart_dcd       = 0;
+    dut->img_mounted    = 0;
+    dut->img_readonly   = 0;
+    dut->img_size       = 0;
+    dut->sd_ack         = 0;
+    dut->sd_buff_addr   = 0;
+    dut->sd_buff_dout   = 0;
+    dut->sd_buff_wr     = 0;
+
+    bool rtc_toggle = false;
+    auto push_host_rtc = [&]() {
+        uint32_t w0 = 0, w1 = 0, w2 = 0;
+        rtc_toggle = !rtc_toggle;
+        fill_host_rtc(w0, w1, w2, rtc_toggle);
+        dut->rtc[0] = w0;
+        dut->rtc[1] = w1;
+        dut->rtc[2] = w2;
+    };
+
+    auto tick = [&]() {
+        dut->clk_sys = 0;
+        dut->eval();
+#ifdef USE_TRACE
+        if (tfp) tfp->dump(g_sim_time++);
+#else
+        g_sim_time++;
+#endif
+        dut->clk_sys = 1;
+        dut->eval();
+#ifdef USE_TRACE
+        if (tfp) tfp->dump(g_sim_time++);
+#else
+        g_sim_time++;
+#endif
+    };
+
+    auto pulse_mount = [&](int drv_idx) {
+        dut->img_readonly = drives[drv_idx].readonly ? 1 : 0;
+        dut->img_size     = drives[drv_idx].mounted ? static_cast<uint64_t>(drives[drv_idx].data.size()) : 0ULL;
+        dut->img_mounted  = static_cast<uint8_t>(1U << drv_idx);
+        tick();
+        dut->img_mounted  = 0;
+        tick();
+    };
+
+    auto load_bios_and_reset = [&]() {
+        dut->reset = 1;
+        dut->ram_size_sel = ram_kb_to_sel(ram_kb);
+        dut->hdc_en = hdc_en ? 1 : 0;
+        for (int i = 0; i < 16; ++i) tick();
+        dut->reset = 0;
+
+        dut->ioctl_download = 1;
+        dut->ioctl_index    = 0;
+        size_t limit = std::min<size_t>(bios_rom.size(), 8192);
+        for (size_t i = 0; i < limit; ++i) {
+            dut->ioctl_addr = static_cast<uint32_t>(i);
+            dut->ioctl_dout = bios_rom[i];
+            dut->ioctl_wr   = 1;
+            tick();
+            dut->ioctl_wr   = 0;
+            tick();
+        }
+        dut->ioctl_download = 0;
+        for (int i = 0; i < 8; ++i) tick();
+
+        for (int d = 0; d < 3; ++d) {
+            if (drives[d].mounted) pulse_mount(d);
+        }
+        push_host_rtc();
+    };
+
+    load_bios_and_reset();
+
+#ifdef USE_SDL2
+    tandy2k_sdl::SdlFrontend sdl;
+#ifdef USE_IMGUI
+    tandy2k_imgui::UiState ui;
+    ui.bios_path = bios_label;
+    ui.ram_kb = ram_kb;
+    ui.hdc_en = hdc_en;
+    ui.monitor_mode = monitor_mode;
+    ui.aspect_4_3 = aspect_4_3;
+    ui.scanlines = scanlines;
+    ui.log_io = &log_io;
+    ui.log_fdc = &log_fdc;
+    ui.log_hdc = &log_hdc;
+    ui.log_vpac = &log_vpac;
+#endif
+    if (use_gui) {
+        if (!sdl.init(960, 720, scale, enable_audio, audio_rate, grab_mouse, enable_imgui)) {
+            std::cerr << "Error: failed to initialize SDL2 frontend.\n";
+            delete dut;
+            return 1;
+        }
+#ifdef USE_IMGUI
+        ui.audio_available = sdl.has_audio();
+        ui.audio_rate = sdl.audio_rate();
+        ui.audio_muted = sdl.audio_muted;
+#endif
+    }
+#endif
+
+    std::cout << "BIOS: " << bios_label << " (" << bios_rom.size() << " bytes)\n";
+    std::cout << "RAM: " << ram_kb << " KB | HDC: " << (hdc_en ? "Enabled" : "Disabled")
+              << " | Mode: " << (use_gui ? "SDL2 GUI" : "Headless") << "\n";
+
+    // Framebuffer capture (max 800x400 RGB24)
+    std::vector<uint8_t> fb(static_cast<size_t>(FB_MAX_W) * FB_MAX_H * 3, 0);
+    int cur_x = 0;
+    int cur_y = 0;
+    int max_line_w = 0;
+    int active_w = 640;
+    int active_h = 400;
+    bool prev_de = false;
+    bool prev_vs = false;
+    int frames = 0;
+    int screenshot_counter = 1;
+
+    // Optional WAV capture (56 MHz -> audio_rate)
+    std::vector<int16_t> wav_samples;
+    uint64_t wav_phase = 0;
+    int64_t wav_sum_l = 0, wav_sum_r = 0, wav_sum_n = 0;
+    const bool record_wav = !wav_path.empty();
+
+    // Virtual SD card state
+    int sd_active_drv = -1;
+    bool sd_is_write = false;
+    int sd_byte_idx = 0;
+    uint32_t sd_lba = 0;
+    bool sd_wr_wait_sample = false;
+
+    uint16_t ps2_key_reg = 0;
+    uint32_t ps2_mouse_reg = 0;
+    uint64_t cycles = 0;
+    bool paused = false;
+    bool running = true;
+
+    auto get_sd_lba = [&](int d) -> uint32_t {
+        if (d == 0) return dut->sd_lba0;
+        if (d == 1) return dut->sd_lba1;
+        return dut->sd_lba2;
+    };
+
+    auto get_sd_din = [&](int d) -> uint8_t {
+        if (d == 0) return dut->sd_buff_din0;
+        if (d == 1) return dut->sd_buff_din1;
+        return dut->sd_buff_din2;
+    };
+
+    auto service_sd = [&]() {
+        if (sd_active_drv < 0) {
+            for (int d = 0; d < 3; ++d) {
+                uint8_t mask = static_cast<uint8_t>(1U << d);
+                if (dut->sd_rd & mask) {
+                    sd_active_drv = d;
+                    sd_is_write = false;
+                    sd_byte_idx = 0;
+                    sd_lba = get_sd_lba(d);
+                    dut->sd_ack = mask;
+                    break;
+                }
+                if (dut->sd_wr & mask) {
+                    sd_active_drv = d;
+                    sd_is_write = true;
+                    sd_byte_idx = 0;
+                    sd_wr_wait_sample = false;
+                    sd_lba = get_sd_lba(d);
+                    dut->sd_ack = mask;
+                    break;
+                }
+            }
+            return;
+        }
+
+        VirtualDrive &vd = drives[sd_active_drv];
+        const size_t base_ofs = static_cast<size_t>(sd_lba) * 512ULL;
+
+        if (!sd_is_write) {
+            if (sd_byte_idx < 512) {
+                uint8_t b = 0x00;
+                if (vd.mounted && base_ofs + static_cast<size_t>(sd_byte_idx) < vd.data.size()) {
+                    b = vd.data[base_ofs + static_cast<size_t>(sd_byte_idx)];
+                }
+                dut->sd_buff_addr = static_cast<uint16_t>(sd_byte_idx);
+                dut->sd_buff_dout = b;
+                dut->sd_buff_wr   = 1;
+                sd_byte_idx++;
+            } else {
+                dut->sd_buff_wr = 0;
+                dut->sd_ack     = 0;
+                sd_active_drv   = -1;
+            }
+        } else {
+            // Account for 1-cycle registered sd_buff_din in i8272_fdc.sv and tandy2k_hdc.sv
+            if (sd_byte_idx < 512) {
+                if (!sd_wr_wait_sample) {
+                    dut->sd_buff_addr = static_cast<uint16_t>(sd_byte_idx);
+                    sd_wr_wait_sample = true;
+                } else {
+                    uint8_t b = get_sd_din(sd_active_drv);
+                    if (vd.mounted && !vd.readonly &&
+                        base_ofs + static_cast<size_t>(sd_byte_idx) < vd.data.size()) {
+                        vd.data[base_ofs + static_cast<size_t>(sd_byte_idx)] = b;
+                        vd.dirty = true;
+                    }
+                    sd_byte_idx++;
+                    sd_wr_wait_sample = false;
+                }
+            } else {
+                dut->sd_ack   = 0;
+                sd_active_drv = -1;
+            }
+        }
+    };
+
+#ifdef USE_SDL2
+    auto save_gui_screenshot = [&]() {
+        char fname[128];
+        std::snprintf(fname, sizeof(fname), "tandy2k_screenshot_%03d.png", screenshot_counter++);
+        if (write_png_cropped(fname, FB_MAX_W, active_w, active_h, fb)) {
+            toast_msg = std::string("Saved screenshot: ") + fname;
+            std::cout << toast_msg << "\n";
+        }
+    };
+
+    auto sync_ui_state = [&]() {
+#ifdef USE_IMGUI
+        ui.paused = paused;
+        ui.cycles = cycles;
+        ui.frames = frames;
+        ui.fps = sdl.last_fps();
+        ui.mhz = sdl.last_mhz();
+        ui.video_w = active_w;
+        ui.video_h = active_h;
+        ui.cpu_halted = (dut->dbg_cpu_halted != 0);
+        ui.last_io_addr = dut->dbg_last_io_addr;
+        ui.last_io_data = dut->dbg_last_io_data;
+        ui.led_fdd0 = (dut->led_fdd0 != 0);
+        ui.led_fdd1 = (dut->led_fdd1 != 0);
+        ui.led_hd = (dut->led_hd != 0);
+        ui.mouse_grabbed = sdl.is_mouse_grabbed();
+        ui.audio_muted = sdl.audio_muted;
+        ui.fullscreen = sdl.is_fullscreen();
+        ui.ram_kb = ram_kb;
+        ui.hdc_en = hdc_en;
+        for (int d = 0; d < 2; ++d) {
+            ui.floppy_path[d] = drives[d].path;
+            ui.floppy_size[d] = drives[d].data.size();
+            ui.floppy_ro[d] = drives[d].readonly;
+            ui.floppy_dirty[d] = drives[d].dirty;
+            ui.floppy_imd[d] = drives[d].imd_decoded;
+        }
+        ui.hd_path = drives[2].path;
+        ui.hd_size = drives[2].data.size();
+        ui.hd_ro = drives[2].readonly;
+        ui.hd_dirty = drives[2].dirty;
+        ui.status_toast = toast_msg;
+#endif
+    };
+
+    auto process_ui_and_sdl = [&]() {
+        sdl.poll_events();
+
+        if (sdl.quit_requested) {
+            sdl.quit_requested = false;
+            running = false;
+        }
+        if (sdl.pause_toggle_requested) {
+            sdl.pause_toggle_requested = false;
+            paused = !paused;
+        }
+        if (sdl.reset_requested) {
+            sdl.reset_requested = false;
+            load_bios_and_reset();
+            toast_msg = "System hard reset.";
+        }
+        if (sdl.screenshot_requested) {
+            sdl.screenshot_requested = false;
+            save_gui_screenshot();
+        }
+        if (sdl.swap_floppies_requested) {
+            sdl.swap_floppies_requested = false;
+            std::swap(drives[0], drives[1]);
+            pulse_mount(0);
+            pulse_mount(1);
+            toast_msg = "Swapped Floppy A <-> B.";
+        }
+#ifdef USE_IMGUI
+        if (sdl.overlay_toggle_requested) {
+            sdl.overlay_toggle_requested = false;
+            ui.overlay_visible = !ui.overlay_visible;
+        }
+        paused = ui.paused;
+        sdl.audio_muted = ui.audio_muted;
+        monitor_mode = ui.monitor_mode;
+        aspect_4_3 = ui.aspect_4_3;
+        scanlines = ui.scanlines;
+
+        if (ui.fullscreen_changed) {
+            ui.fullscreen_changed = false;
+            sdl.set_fullscreen(ui.fullscreen);
+        }
+        if (ui.ram_kb_changed) {
+            ui.ram_kb_changed = false;
+            ram_kb = ui.ram_kb;
+            load_bios_and_reset();
+            toast_msg = "RAM set to " + std::to_string(ram_kb) + " KB (reset).";
+        }
+        if (ui.hdc_en_changed) {
+            ui.hdc_en_changed = false;
+            hdc_en = ui.hdc_en;
+            dut->hdc_en = hdc_en ? 1 : 0;
+            toast_msg = hdc_en ? "WD1010 HDC enabled." : "WD1010 HDC disabled.";
+        }
+        if (ui.req_reset) {
+            ui.req_reset = false;
+            load_bios_and_reset();
+            toast_msg = "System hard reset.";
+        }
+        if (ui.req_screenshot) {
+            ui.req_screenshot = false;
+            save_gui_screenshot();
+        }
+        if (ui.req_swap_floppies) {
+            ui.req_swap_floppies = false;
+            std::swap(drives[0], drives[1]);
+            pulse_mount(0);
+            pulse_mount(1);
+            toast_msg = "Swapped Floppy A <-> B.";
+        }
+        if (ui.req_quit) {
+            ui.req_quit = false;
+            running = false;
+        }
+        if (ui.req_eject_floppy_drv >= 0 && ui.req_eject_floppy_drv < 2) {
+            int d = ui.req_eject_floppy_drv;
+            ui.req_eject_floppy_drv = -1;
+            drives[d].eject();
+            pulse_mount(d);
+            toast_msg = std::string("Ejected Floppy ") + char('A' + d) + ":";
+        }
+        if (ui.req_mount_floppy_drv >= 0 && ui.req_mount_floppy_drv < 2) {
+            int d = ui.req_mount_floppy_drv;
+            ui.req_mount_floppy_drv = -1;
+            drives[d].flush_if_dirty();
+            std::string msg;
+            if (drives[d].load(ui.req_mount_floppy_path, ui.req_mount_floppy_ro, msg)) {
+                pulse_mount(d);
+            }
+            toast_msg = std::string("FD") + char('A' + d) + ": " + msg;
+        }
+        if (ui.req_eject_hd) {
+            ui.req_eject_hd = false;
+            drives[2].eject();
+            pulse_mount(2);
+            toast_msg = "Ejected Hard Disk C:";
+        }
+        if (ui.req_mount_hd) {
+            ui.req_mount_hd = false;
+            drives[2].flush_if_dirty();
+            std::string msg;
+            if (drives[2].load(ui.req_mount_hd_path, ui.req_mount_hd_ro, msg)) {
+                pulse_mount(2);
+            }
+            toast_msg = "HDC: " + msg;
+        }
+#endif
+    };
+#endif
+
+    // Main simulation loop
+    while (running) {
+        if (max_cycles > 0 && cycles >= max_cycles) break;
+        if (max_frames > 0 && frames >= max_frames) break;
+
+#ifdef USE_SDL2
+        if (use_gui && paused) {
+            process_ui_and_sdl();
+            sync_ui_state();
+            sdl.update_title_if_due(cycles, active_w, active_h,
+                                    dut->led_fdd0 != 0, dut->led_fdd1 != 0, dut->led_hd != 0);
+#ifdef USE_IMGUI
+            sdl.present_frame(fb, FB_MAX_W, active_w, active_h, false,
+                              monitor_mode, aspect_4_3, scanlines, enable_imgui ? &ui : nullptr);
+#else
+            sdl.present_frame(fb, FB_MAX_W, active_w, active_h, false,
+                              monitor_mode, aspect_4_3, scanlines);
+#endif
+            SDL_Delay(16);
+            continue;
+        }
+#endif
+
+        // Sync host RTC once per simulated second
+        if (cycles > 0 && (cycles % CLK_SYS_HZ) == 0) {
+            push_host_rtc();
+        }
+
+#ifdef USE_SDL2
+        if (use_gui && (cycles & 0x3FFFULL) == 0) {
+            process_ui_and_sdl();
+            if (!running) break;
+            if (sdl.pop_ps2_key(ps2_key_reg)) {
+                dut->ps2_key = ps2_key_reg;
+            }
+            if (sdl.pop_ps2_mouse(ps2_mouse_reg)) {
+                dut->ps2_mouse = ps2_mouse_reg;
+            }
+            if (sdl.consume_ui_dirty() || sdl.should_present_periodic(50)) {
+                sync_ui_state();
+                sdl.update_title_if_due(cycles, active_w, active_h,
+                                        dut->led_fdd0 != 0, dut->led_fdd1 != 0, dut->led_hd != 0);
+#ifdef USE_IMGUI
+                sdl.present_frame(fb, FB_MAX_W, active_w, active_h, false,
+                                  monitor_mode, aspect_4_3, scanlines, enable_imgui ? &ui : nullptr);
+#else
+                sdl.present_frame(fb, FB_MAX_W, active_w, active_h, false,
+                                  monitor_mode, aspect_4_3, scanlines);
+#endif
+            }
+        }
+#endif
+
+        tick();
+        cycles++;
+
+        // Service MiSTer virtual SD card reads/writes
+        service_sd();
+
+        // Optional subsystem logging (use dbg_bus_addr & dbg_bus_data directly on dbg_io_wr/rd)
+        if ((log_io || log_fdc || log_hdc || log_vpac) && (dut->dbg_io_wr || dut->dbg_io_rd)) {
+            uint16_t port = static_cast<uint16_t>(dut->dbg_bus_addr & 0xFFFFU);
+            uint16_t data = dut->dbg_bus_data;
+            bool is_wr = (dut->dbg_io_wr != 0);
+            bool match_fdc  = (port == 0x0004 || (port >= 0x0030 && port <= 0x0033) || port == 0x0080);
+            bool match_hdc  = (port == 0x026C || (port >= 0x0270 && port <= 0x027F));
+            bool match_vpac = (port >= 0x0100 && port <= 0x01AF);
+            if (log_io || (log_fdc && match_fdc) || (log_hdc && match_hdc) || (log_vpac && match_vpac)) {
+                std::printf("[%llu] IO %s 0x%04X = 0x%04X\n",
+                            static_cast<unsigned long long>(cycles),
+                            is_wr ? "WR" : "RD", port, data);
+            }
+        }
+
+        // Audio decimation
+        int16_t al = static_cast<int16_t>(dut->audio_l);
+        int16_t ar = static_cast<int16_t>(dut->audio_r);
+#ifdef USE_SDL2
+        if (use_gui) {
+            sdl.push_audio_tick(al, ar);
+        }
+#endif
+        if (record_wav) {
+            wav_sum_l += al;
+            wav_sum_r += ar;
+            wav_sum_n++;
+            wav_phase += static_cast<uint64_t>(audio_rate);
+            if (wav_phase >= CLK_SYS_HZ) {
+                wav_phase -= CLK_SYS_HZ;
+                wav_samples.push_back(wav_sum_n > 0 ? static_cast<int16_t>(wav_sum_l / wav_sum_n) : 0);
+                wav_samples.push_back(wav_sum_n > 0 ? static_cast<int16_t>(wav_sum_r / wav_sum_n) : 0);
+                wav_sum_l = 0;
+                wav_sum_r = 0;
+                wav_sum_n = 0;
+            }
+        }
+
+        // Video framebuffer capture on each pixel enable
+        if (dut->ce_pix) {
+            const bool de = (dut->vga_de != 0);
+            const bool vs = (dut->vga_vs != 0);
+
+            if (vs && !prev_vs) {
+                if (cur_y > 0 || max_line_w > 0) {
+                    active_w = (max_line_w > 680) ? 800 : 640;
+                    active_h = FB_MAX_H;
+                    frames++;
+#ifdef USE_SDL2
+                    if (use_gui) {
+                        process_ui_and_sdl();
+                        sync_ui_state();
+                        sdl.update_title_if_due(cycles, active_w, active_h,
+                                                dut->led_fdd0 != 0, dut->led_fdd1 != 0, dut->led_hd != 0);
+#ifdef USE_IMGUI
+                        sdl.present_frame(fb, FB_MAX_W, active_w, active_h, true,
+                                          monitor_mode, aspect_4_3, scanlines, enable_imgui ? &ui : nullptr);
+#else
+                        sdl.present_frame(fb, FB_MAX_W, active_w, active_h, true,
+                                          monitor_mode, aspect_4_3, scanlines);
+#endif
+                    }
+#endif
+                }
+                cur_x = 0;
+                cur_y = 0;
+                max_line_w = 0;
+            }
+
+            if (de) {
+                if (cur_x < FB_MAX_W && cur_y < FB_MAX_H) {
+                    size_t idx = (static_cast<size_t>(cur_y) * FB_MAX_W + static_cast<size_t>(cur_x)) * 3;
+                    fb[idx + 0] = dut->vga_r;
+                    fb[idx + 1] = dut->vga_g;
+                    fb[idx + 2] = dut->vga_b;
+                }
+                cur_x++;
+            } else if (prev_de && cur_x > 0) {
+                if (cur_x > max_line_w) max_line_w = cur_x;
+                cur_y++;
+                cur_x = 0;
+            }
+
+            prev_de = de;
+            prev_vs = vs;
+        }
+
+        if (stop_on_hlt && dut->dbg_cpu_halted) {
+            std::cout << "CPU halted at cycle " << cycles << ".\n";
+            break;
+        }
+    }
+
+    // Flush dirty raw disk images on exit
+    for (int d = 0; d < 3; ++d) {
+        drives[d].flush_if_dirty();
+    }
+
+    if (!screenshot_path.empty()) {
+        if (write_png_cropped(screenshot_path, FB_MAX_W, active_w, active_h, fb)) {
+            std::cout << "Screenshot written: " << screenshot_path
+                      << " (" << active_w << "x" << active_h << ")\n";
+        }
+    }
+
+    if (record_wav) {
+        if (write_wav(wav_path, audio_rate, wav_samples)) {
+            std::cout << "WAV written: " << wav_path
+                      << " (" << (wav_samples.size() / 2) << " samples @ " << audio_rate << " Hz)\n";
+        }
+    }
+
+#ifdef USE_SDL2
+    if (use_gui) {
+        sdl.flush_audio();
+        sdl.shutdown();
+    }
+#endif
+
+#ifdef USE_TRACE
+    if (tfp) {
+        tfp->close();
+        delete tfp;
+    }
+#endif
+
+    std::cout << "Finished: " << cycles << " cycles, " << frames << " frames, "
+              << active_w << "x" << active_h << "\n";
+    delete dut;
+    return 0;
+}

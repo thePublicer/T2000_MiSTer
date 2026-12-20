@@ -39,4 +39,5 @@ c5_pin_model_dump.txt
 *.cdf
 **/.DS_Store
 sim/obj_dir/
+sim/build/
 sim/microcode.bin

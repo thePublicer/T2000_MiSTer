@@ -33,11 +33,44 @@ open("boot.rom", "wb").write(bytes(b for pair in zip(e, o) for b in pair))
 
 ## Simulation & Verification
 
-Requires `verilator` and `g++`:
+Requires `verilator` and `g++`. For the interactive SDL2 GUI simulator, install `libsdl2-dev` (and optionally `libpng-dev` and `pkg-config`):
 
 ```bash
+# Run the 14 automated full-system hardware regression tests
 make -C sim test
+
+# Build the interactive SDL2 + Dear ImGui Verilator simulator
+make -C sim sim
 ```
+
+### Running the SDL2 GUI Simulator
+
+```bash
+# Boot with an 8 KB interleaved BIOS ROM and a 720 KB raw or ImageDisk (.IMD) floppy
+./sim/build/Vtandy2k_sim --bios boot.rom --fdd0 DOS211.IMD
+
+# Or auto-interleave split 4 KB EPROMs (U48 even, U47 odd) + mount a WD1010 HD image
+./sim/build/Vtandy2k_sim --rom-lo 484a00.u48 --rom-hi 474600.u47 --hdd hd10m.img --ram 768
+
+# Headless batch run with PNG screenshot
+./sim/build/Vtandy2k_sim --headless --bios boot.rom --fdd0 dos211.img --frames 10 --screenshot out.png
+```
+
+Notable CLI options: `--bios`, `--rom-lo`/`--rom-hi`, `--fdd0`, `--fdd1`, `--hdd`, `--fdd0-ro`, `--fdd1-ro`, `--hdd-ro`, `--ram <128..896>`, `--no-hdc`, `--gui`/`--headless`, `--no-imgui`, `--no-audio`, `--scale <N>`, `--monitor <color|green|amber>`, `--scanlines`, `--cycles <N>`, `--frames <N>`, `--screenshot <out.png>`, `--wav <out.wav>`, `--log-io`, `--log-fdc`, `--log-hdc`, `--log-vpac`.
+
+### GUI Hotkeys
+
+All `F1`–`F12` keys pass directly through to the Tandy 2000; simulator controls use `Ctrl+Shift`:
+
+- **Left-click screen** / **Right Ctrl** (`Ctrl+Shift+G`): Capture / release mouse
+- **Ctrl+Shift+O**: Toggle Dear ImGui menu bar & windows
+- **Ctrl+Shift+P**: Pause / Resume
+- **Ctrl+Shift+R**: Hard Reset
+- **Ctrl+Shift+S**: Save PNG screenshot (`tandy2k_screenshot_NNN.png`)
+- **Ctrl+Shift+X**: Swap Floppy A: ↔ B:
+- **Ctrl+Shift+M**: Mute / Unmute speaker
+- **Ctrl+Shift+F**: Toggle fullscreen
+- **Ctrl+Shift+Q**: Quit
 
 ## FPGA Build
 

@@ -928,20 +928,24 @@ module tandy2k_top #(
     //   0xF8000 - 0xFBFFF       : 4 KB Character Generator RAM (low byte)
     //   0xFC000 - 0xFFFFF       : 8 KB BIOS ROM (mirrored 0xFC000 & 0xFE000)
     // =========================================================================
+    logic [19:0] ram_sel_limit;
     logic [19:0] ram_limit;
     always_comb begin
-        if (!USE_EXT_RAM) begin
-            ram_limit = 20'(SIM_RAM_KB * 1024);
+        case (ram_size_sel)
+            3'd0:    ram_sel_limit = 20'h20000; // 128 KB
+            3'd1:    ram_sel_limit = 20'h40000; // 256 KB
+            3'd2:    ram_sel_limit = 20'h60000; // 384 KB
+            3'd3:    ram_sel_limit = 20'h80000; // 512 KB
+            3'd4:    ram_sel_limit = 20'hA0000; // 640 KB
+            3'd5:    ram_sel_limit = 20'hC0000; // 768 KB
+            default: ram_sel_limit = 20'hE0000; // 896 KB
+        endcase
+        if (USE_EXT_RAM) begin
+            ram_limit = ram_sel_limit;
         end else begin
-            case (ram_size_sel)
-                3'd0:    ram_limit = 20'h20000; // 128 KB
-                3'd1:    ram_limit = 20'h40000; // 256 KB
-                3'd2:    ram_limit = 20'h60000; // 384 KB
-                3'd3:    ram_limit = 20'h80000; // 512 KB
-                3'd4:    ram_limit = 20'hA0000; // 640 KB
-                3'd5:    ram_limit = 20'hC0000; // 768 KB
-                default: ram_limit = 20'hE0000; // 896 KB
-            endcase
+            ram_limit = (ram_sel_limit <= 20'(SIM_RAM_KB * 1024))
+                      ? ram_sel_limit
+                      : 20'(SIM_RAM_KB * 1024);
         end
     end
 
@@ -995,7 +999,8 @@ module tandy2k_top #(
                     if (mem_be[0]) sys_ram[mem_addr[SIM_AW:1]][7:0]  <= mem_wdata[7:0];
                     if (mem_be[1]) sys_ram[mem_addr[SIM_AW:1]][15:8] <= mem_wdata[15:8];
                 end
-                ram_q <= sys_ram[mem_addr[SIM_AW:1]];
+                if (sel_sys_ram)
+                    ram_q <= sys_ram[mem_addr[SIM_AW:1]];
             end
 
             always_ff @(posedge clk_sys or posedge cpu_reset) begin

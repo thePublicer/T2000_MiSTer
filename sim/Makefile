@@ -1,6 +1,101 @@
-VERILATOR ?= verilator
-TOP       := tandy2k_top
-OBJ_DIR   := obj_dir
+# Tandy 2000 / Tandy 2000HD MiSTer Core - Simulation & Verification Makefile
+# Cross-platform: Linux, macOS (Homebrew), Windows (MSYS2 UCRT64 / WSL2)
+
+UNAME_S := $(shell uname -s 2>/dev/null || echo Unknown)
+ifneq (,$(findstring MINGW,$(UNAME_S))$(findstring MSYS,$(UNAME_S))$(findstring CYGWIN,$(UNAME_S)))
+  IS_WINDOWS := 1
+  EXEEXT     := .exe
+  S80X86_ROM_DIR := $(shell cygpath -m "$(abspath ../rtl/s80x86)")
+else
+  IS_WINDOWS := 0
+  EXEEXT     :=
+  S80X86_ROM_DIR := $(abspath ../rtl/s80x86)
+endif
+
+VERILATOR  ?= verilator
+TOP        := tandy2k_top
+BUILD_DIR  := build
+OBJ_DIR    := obj_dir
+USE_SDL2   ?= auto
+USE_IMGUI  ?= auto
+USE_LIBPNG ?= auto
+TRACE      ?= 0
+PACING     ?= 0
+
+# Auto-detect libpng via pkg-config; fall back to built-in zero-dependency PNG writer
+ifeq ($(USE_LIBPNG),auto)
+  HAVE_LIBPNG := $(shell pkg-config --exists libpng 2>/dev/null && echo 1 || echo 0)
+else
+  HAVE_LIBPNG := $(USE_LIBPNG)
+endif
+
+ifeq ($(HAVE_LIBPNG),1)
+  PNG_CFLAGS  := -DUSE_LIBPNG $(shell pkg-config --cflags libpng)
+  PNG_LDFLAGS := $(shell pkg-config --libs libpng)
+else
+  PNG_CFLAGS  :=
+  PNG_LDFLAGS :=
+endif
+
+# Auto-detect SDL2 via pkg-config for real-time video, audio, and input (--gui)
+ifeq ($(USE_SDL2),auto)
+  HAVE_SDL2 := $(shell pkg-config --exists sdl2 2>/dev/null && echo 1 || echo 0)
+else
+  HAVE_SDL2 := $(USE_SDL2)
+endif
+
+ifeq ($(HAVE_SDL2),1)
+  SDL2_CFLAGS  := -DUSE_SDL2 -DSDL_MAIN_HANDLED $(shell pkg-config --cflags sdl2)
+  SDL2_LDFLAGS := $(shell pkg-config --libs sdl2)
+else
+  SDL2_CFLAGS  :=
+  SDL2_LDFLAGS :=
+endif
+
+# Auto-enable vendored Dear ImGui overlay when SDL2 is enabled
+ifeq ($(USE_IMGUI),auto)
+  ifeq ($(HAVE_SDL2),1)
+    HAVE_IMGUI := $(if $(wildcard third_party/imgui/imgui.h),1,0)
+  else
+    HAVE_IMGUI := 0
+  endif
+else
+  HAVE_IMGUI := $(if $(filter 1,$(HAVE_SDL2)),$(USE_IMGUI),0)
+endif
+
+ifeq ($(HAVE_IMGUI),1)
+  IMGUI_DIR    := third_party/imgui
+  IMGUI_CFLAGS := -DUSE_IMGUI -I../$(IMGUI_DIR) -I../$(IMGUI_DIR)/backends
+  IMGUI_SRCS   := \
+	$(IMGUI_DIR)/imgui.cpp \
+	$(IMGUI_DIR)/imgui_draw.cpp \
+	$(IMGUI_DIR)/imgui_tables.cpp \
+	$(IMGUI_DIR)/imgui_widgets.cpp \
+	$(IMGUI_DIR)/backends/imgui_impl_sdl2.cpp \
+	$(IMGUI_DIR)/backends/imgui_impl_sdlrenderer2.cpp
+else
+  IMGUI_CFLAGS :=
+  IMGUI_SRCS   :=
+endif
+
+ifeq ($(TRACE),1)
+  TRACE_VFLAGS := --trace
+  TRACE_CFLAGS := -DUSE_TRACE
+else
+  TRACE_VFLAGS :=
+  TRACE_CFLAGS :=
+endif
+
+ifeq ($(IS_WINDOWS),1)
+  WIN_CFLAGS  := -std=c++17
+  WIN_LDFLAGS := -lws2_32
+else
+  WIN_CFLAGS  :=
+  WIN_LDFLAGS :=
+endif
+
+SIM_CFLAGS  := -O3 $(TRACE_CFLAGS) $(PNG_CFLAGS) $(SDL2_CFLAGS) $(IMGUI_CFLAGS) $(WIN_CFLAGS)
+SIM_LDFLAGS := $(strip $(PNG_LDFLAGS) $(SDL2_LDFLAGS) $(WIN_LDFLAGS))
 
 RTL_FILES := \
 	../rtl/s80x86/config.v \
@@ -45,24 +140,42 @@ RTL_FILES := \
 	../rtl/tandy2k_top.sv
 
 VERILATOR_FLAGS := \
-	--cc --exe --build -j 0 -O2 \
+	--cc --exe --build -j 0 \
 	-Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-CASEINCOMPLETE -Wno-UNSIGNED \
 	-Wno-PINCONNECTEMPTY -Wno-SYNCASYNCNET -Wno-DECLFILENAME \
 	-Wno-UNUSEDPARAM -Wno-UNUSEDSIGNAL -Wno-MULTITOP -Wno-BLKSEQ -Wno-GENUNNAMED \
+	-DMICROCODE_ROM_PATH=\"$(S80X86_ROM_DIR)\" \
 	-I../rtl/s80x86 -I../rtl/s80x86/alu \
-	-GCPU_8MHZ_PACING=0 \
 	--top-module $(TOP)
 
-all: test
+SIM_BIN  := $(BUILD_DIR)/Vtandy2k_sim$(EXEEXT)
+TEST_BIN := $(OBJ_DIR)/V$(TOP)$(EXEEXT)
 
-$(OBJ_DIR)/V$(TOP): $(RTL_FILES) tb_tandy2k.cpp
-	$(VERILATOR) $(VERILATOR_FLAGS) $(RTL_FILES) tb_tandy2k.cpp
+all: sim test
 
-test: $(OBJ_DIR)/V$(TOP)
-	ln -sf ../rtl/s80x86/microcode.bin microcode.bin
-	./$(OBJ_DIR)/V$(TOP)
+$(SIM_BIN): $(RTL_FILES) sim_main.cpp sdl_frontend.hpp imgui_overlay.hpp $(IMGUI_SRCS)
+	@mkdir -p $(BUILD_DIR)
+	$(VERILATOR) $(VERILATOR_FLAGS) $(TRACE_VFLAGS) \
+		--Mdir $(BUILD_DIR) \
+		-GSIM_RAM_KB=896 \
+		-GCPU_8MHZ_PACING=$(PACING) \
+		-o Vtandy2k_sim$(EXEEXT) \
+		-CFLAGS "$(SIM_CFLAGS)" \
+		$(if $(SIM_LDFLAGS),-LDFLAGS "$(SIM_LDFLAGS)") \
+		$(RTL_FILES) sim_main.cpp $(IMGUI_SRCS)
+
+sim: $(SIM_BIN)
+
+$(TEST_BIN): $(RTL_FILES) tb_tandy2k.cpp
+	$(VERILATOR) $(VERILATOR_FLAGS) -O2 \
+		--Mdir $(OBJ_DIR) \
+		-GCPU_8MHZ_PACING=0 \
+		$(RTL_FILES) tb_tandy2k.cpp
+
+test: $(TEST_BIN)
+	./$(TEST_BIN)
 
 clean:
-	rm -rf $(OBJ_DIR) microcode.bin
+	rm -rf $(BUILD_DIR) $(OBJ_DIR) microcode.bin
 
-.PHONY: all test clean
+.PHONY: all sim test clean
