@@ -446,8 +446,8 @@ module i80186_pcb (
             // -----------------------------------------------------------------
             ext_int_prev <= ext_int;
             for (int e = 0; e < 4; e++) begin
-                if (intr_ext_con[e][4]) begin
-                    // Level-triggered mode (LTM=1): request mirrors pin state
+                if (intr_ext_con[e][4] || ((e < 2) && intr_ext_con[e][5])) begin
+                    // Level-triggered mode (LTM=1) or cascade mode (C=1): mirror slave INT pin
                     intr_request[4 + e] <= ext_int[e];
                 end else if (ext_int[e] && !ext_int_prev[e]) begin
                     // Edge-triggered mode (LTM=0): latch rising edge until INTA
@@ -630,8 +630,10 @@ module i80186_pcb (
                     intr_request[3] <= 1'b0;
                 end else begin
                     for (int e = 0; e < 4; e++) begin
-                        if (pic_ack_mask[4 + e] && !intr_ext_con[e][4])
-                            intr_request[4 + e] <= (ext_int[e] && !ext_int_prev[e]);
+                        if (pic_ack_mask[4 + e])
+                            intr_request[4 + e] <= (!intr_ext_con[e][4] && !((e < 2) && intr_ext_con[e][5]))
+                                                 ? (ext_int[e] && !ext_int_prev[e])
+                                                 : 1'b0;
                     end
                 end
             end

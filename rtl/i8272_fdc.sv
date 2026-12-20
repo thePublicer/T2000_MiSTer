@@ -18,9 +18,9 @@
 `default_nettype none
 
 module i8272_fdc #(
-    parameter int RESET_DELAY_CLKS = 2864, // ~100 us @ 28.636 MHz (matches MAME upd765 poll_timer)
-    parameter int SEEK_DELAY_CLKS  = 2864, // ~100 us @ 28.636 MHz (prevents instant IRQ race)
-    parameter int ID_DELAY_CLKS    = 1432  // ~50 us @ 28.636 MHz
+    parameter int RESET_DELAY_CLKS = 5600, // ~100 us @ 56.000 MHz (matches MAME upd765 poll_timer)
+    parameter int SEEK_DELAY_CLKS  = 5600, // ~100 us @ 56.000 MHz (prevents instant IRQ race)
+    parameter int ID_DELAY_CLKS    = 2800  // ~50 us @ 56.000 MHz
 ) (
     input  logic        clk,
     input  logic        reset,
@@ -76,8 +76,8 @@ module i8272_fdc #(
         if (reset) begin
             mounted        <= 2'b00;
             wp             <= 2'b00;
-            drv_cyls[0]    <= 8'd40;
-            drv_cyls[1]    <= 8'd40;
+            drv_cyls[0]    <= 8'd80;
+            drv_cyls[1]    <= 8'd80;
             drv_heads[0]   <= 2'd2;
             drv_heads[1]   <= 2'd2;
             drv_spt[0]     <= 5'd9;
@@ -187,7 +187,8 @@ module i8272_fdc #(
         ST_FMT_ID_XFER   = 4'd11,
         ST_FMT_FILL      = 4'd12,
         ST_RESULT        = 4'd13,
-        ST_ID_WAIT       = 4'd14
+        ST_ID_WAIT       = 4'd14,
+        ST_EXEC_RD_EOT_WAIT = 4'd15
     } fdc_state_t;
 
     fdc_state_t  state;
@@ -500,6 +501,18 @@ module i8272_fdc #(
                 end
             end
 
+            // Latch asynchronous terminal count pulse (Tandy 2000 FLDTC*) during execution states
+            if (tc_pulse && (
+                state == ST_SD_RD_REQ    || state == ST_SD_RD_WAIT   ||
+                state == ST_EXEC_RD_PRE  || state == ST_EXEC_RD_XFER ||
+                state == ST_EXEC_RD_EOT_WAIT ||
+                state == ST_EXEC_WR_XFER || state == ST_EXEC_WR_PAD  ||
+                state == ST_SD_WR_REQ    || state == ST_SD_WR_WAIT   ||
+                state == ST_FMT_ID_XFER  || state == ST_FMT_FILL
+            )) begin
+                tc_latched <= 1'b1;
+            end
+
             case (state)
                 // -------------------------------------------------------------
                 // IDLE: wait for command opcode write on 0x8062
@@ -570,7 +583,7 @@ module i8272_fdc #(
                             res_bytes[0] <= {
                                 1'b0,
                                 drv_wp,
-                                1'b1,                               // Ready tied active on Mindset
+                                drv_ok,                             // Ready matches mounted drive
                                 (!us[1]) && (pcn[us] == 8'd0),      // T0 (drives 0/1 only)
                                 (!us[1]) && (h_cnt == 2'd2),        // TS (drives 0/1 only)
                                 hd,
@@ -832,10 +845,25 @@ module i8272_fdc #(
                 // SD Sector Read Handshake (512 bytes into sec_buf)
                 // -------------------------------------------------------------
                 ST_SD_RD_REQ: begin
-                    active_lba  <= calc_lba;
-                    sd_rd       <= cur_us[0] ? 2'b10 : 2'b01;
-                    sd_ack_seen <= 1'b0;
-                    state       <= ST_SD_RD_WAIT;
+                    if (tc_latched || tc_pulse) begin
+                        res_bytes[0] <= {2'b00, 3'b000, cur_hd, cur_us};
+                        res_bytes[1] <= 8'h00;
+                        res_bytes[2] <= 8'h00;
+                        res_bytes[3] <= cur_c;
+                        res_bytes[4] <= cur_h;
+                        res_bytes[5] <= cur_r;
+                        res_bytes[6] <= cur_n;
+                        res_idx      <= 3'd0;
+                        res_total    <= 3'd7;
+                        tc_latched   <= 1'b0;
+                        intrq        <= 1'b1;
+                        state        <= ST_RESULT;
+                    end else begin
+                        active_lba  <= calc_lba;
+                        sd_rd       <= cur_us[0] ? 2'b10 : 2'b01;
+                        sd_ack_seen <= 1'b0;
+                        state       <= ST_SD_RD_WAIT;
+                    end
                 end
 
                 ST_SD_RD_WAIT: begin
@@ -845,14 +873,44 @@ module i8272_fdc #(
                         sd_rd       <= 2'b00;
                         sd_ack_seen <= 1'b1;
                     end else if (sd_ack_seen) begin
-                        byte_idx <= 10'd0;
-                        state    <= ST_EXEC_RD_PRE;
+                        if (tc_latched || tc_pulse) begin
+                            res_bytes[0] <= {2'b00, 3'b000, cur_hd, cur_us};
+                            res_bytes[1] <= 8'h00;
+                            res_bytes[2] <= 8'h00;
+                            res_bytes[3] <= cur_c;
+                            res_bytes[4] <= cur_h;
+                            res_bytes[5] <= cur_r;
+                            res_bytes[6] <= cur_n;
+                            res_idx      <= 3'd0;
+                            res_total    <= 3'd7;
+                            tc_latched   <= 1'b0;
+                            intrq        <= 1'b1;
+                            state        <= ST_RESULT;
+                        end else begin
+                            byte_idx <= 10'd0;
+                            state    <= ST_EXEC_RD_PRE;
+                        end
                     end
                 end
 
                 // 1-cycle BRAM prefetch so xfer_byte_reg is valid before DRQ/RQM
                 ST_EXEC_RD_PRE: begin
-                    state <= ST_EXEC_RD_XFER;
+                    if (tc_latched || tc_pulse) begin
+                        res_bytes[0] <= {2'b00, 3'b000, cur_hd, cur_us};
+                        res_bytes[1] <= 8'h00;
+                        res_bytes[2] <= 8'h00;
+                        res_bytes[3] <= cur_c;
+                        res_bytes[4] <= cur_h;
+                        res_bytes[5] <= cur_r;
+                        res_bytes[6] <= cur_n;
+                        res_idx      <= 3'd0;
+                        res_total    <= 3'd7;
+                        tc_latched   <= 1'b0;
+                        intrq        <= 1'b1;
+                        state        <= ST_RESULT;
+                    end else begin
+                        state <= ST_EXEC_RD_XFER;
+                    end
                 end
 
                 // -------------------------------------------------------------
@@ -909,9 +967,9 @@ module i8272_fdc #(
                                 cur_us[0] ? drv_trk40_key[1]  : drv_trk40_key[0]
                             );
 
-                            if (hit_tc || hit_eot_no_tc) begin
-                                res_bytes[0] <= {hit_eot_no_tc ? 2'b01 : 2'b00, 3'b000, cur_hd, cur_us};
-                                res_bytes[1] <= hit_eot_no_tc ? 8'h80 : 8'h00; // EN if EOT without TC
+                            if (hit_tc) begin
+                                res_bytes[0] <= {2'b00, 3'b000, cur_hd, cur_us};
+                                res_bytes[1] <= 8'h00;
                                 res_bytes[2] <= 8'h00;
                                 res_bytes[3] <= next_c;
                                 res_bytes[4] <= next_h;
@@ -919,8 +977,14 @@ module i8272_fdc #(
                                 res_bytes[6] <= cur_n;
                                 res_idx      <= 3'd0;
                                 res_total    <= 3'd7;
+                                tc_latched   <= 1'b0;
                                 intrq        <= 1'b1;
                                 state        <= ST_RESULT;
+                            end else if (hit_eot_no_tc) begin
+                                // Give host DMA0/BIOS a short window (~50 us) to pulse async FLDTC*
+                                // after the last byte of the EOT sector before reporting EN error.
+                                id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                                state        <= ST_EXEC_RD_EOT_WAIT;
                             end else if (!next_valid) begin
                                 res_bytes[0] <= {2'b01, 3'b000, cur_hd, cur_us};
                                 res_bytes[1] <= 8'h04; // ND
@@ -941,6 +1005,84 @@ module i8272_fdc #(
                             byte_idx <= byte_idx + 10'd1;
                             state    <= ST_EXEC_RD_PRE;
                         end
+                    end else if (tc_latched || tc_pulse) begin
+                        // Asynchronous TC (Tandy 2000 FLDTC* asserted between DMA transfers)
+                        logic [7:0] next_c, next_h, next_r;
+                        if (byte_idx == 10'd0) begin
+                            next_c = cur_c;
+                            next_h = cur_h;
+                            next_r = cur_r;
+                        end else if (cur_r != cur_eot) begin
+                            next_c = cur_c;
+                            next_h = cur_h;
+                            next_r = cur_r + 8'd1;
+                        end else if (cmd_mt && (cur_h == 8'd0) && ((cur_us[0] ? drv_heads[1] : drv_heads[0]) == 2'd2)) begin
+                            next_c = cur_c;
+                            next_h = 8'd1;
+                            next_r = 8'd1;
+                        end else begin
+                            next_c = cur_c + 8'd1;
+                            next_h = cmd_mt ? 8'd0 : cur_h;
+                            next_r = 8'd1;
+                        end
+                        cur_c        <= next_c;
+                        cur_h        <= next_h;
+                        cur_r        <= next_r;
+                        res_bytes[0] <= {2'b00, 3'b000, cur_hd, cur_us};
+                        res_bytes[1] <= 8'h00;
+                        res_bytes[2] <= 8'h00;
+                        res_bytes[3] <= next_c;
+                        res_bytes[4] <= next_h;
+                        res_bytes[5] <= next_r;
+                        res_bytes[6] <= cur_n;
+                        res_idx      <= 3'd0;
+                        res_total    <= 3'd7;
+                        tc_latched   <= 1'b0;
+                        intrq        <= 1'b1;
+                        state        <= ST_RESULT;
+                    end
+                end
+
+                // -------------------------------------------------------------
+                // EOT Terminal Count Wait (~50 us window for async FLDTC*)
+                // -------------------------------------------------------------
+                ST_EXEC_RD_EOT_WAIT: begin
+                    if (tc_latched || tc_pulse) begin
+                        logic [7:0] next_c, next_h, next_r;
+                        next_c       = cur_c + 8'd1;
+                        next_h       = cmd_mt ? 8'd0 : cur_h;
+                        next_r       = 8'd1;
+                        cur_c        <= next_c;
+                        cur_h        <= next_h;
+                        cur_r        <= next_r;
+                        res_bytes[0] <= {2'b00, 3'b000, cur_hd, cur_us};
+                        res_bytes[1] <= 8'h00;
+                        res_bytes[2] <= 8'h00;
+                        res_bytes[3] <= next_c;
+                        res_bytes[4] <= next_h;
+                        res_bytes[5] <= next_r;
+                        res_bytes[6] <= cur_n;
+                        res_idx      <= 3'd0;
+                        res_total    <= 3'd7;
+                        id_delay_cnt <= 16'd0;
+                        tc_latched   <= 1'b0;
+                        intrq        <= 1'b1;
+                        state        <= ST_RESULT;
+                    end else if (id_delay_cnt <= 16'd1) begin
+                        res_bytes[0] <= {2'b01, 3'b000, cur_hd, cur_us};
+                        res_bytes[1] <= 8'h80; // EN (End of Cylinder without TC)
+                        res_bytes[2] <= 8'h00;
+                        res_bytes[3] <= cur_c;
+                        res_bytes[4] <= cur_h;
+                        res_bytes[5] <= cur_r;
+                        res_bytes[6] <= cur_n;
+                        res_idx      <= 3'd0;
+                        res_total    <= 3'd7;
+                        id_delay_cnt <= 16'd0;
+                        intrq        <= 1'b1;
+                        state        <= ST_RESULT;
+                    end else begin
+                        id_delay_cnt <= id_delay_cnt - 16'd1;
                     end
                 end
 
@@ -967,6 +1109,23 @@ module i8272_fdc #(
                             end
                         end else begin
                             byte_idx <= byte_idx + 10'd1;
+                        end
+                    end else if (tc_latched || tc_pulse) begin
+                        if (byte_idx == 10'd0) begin
+                            res_bytes[0] <= {2'b00, 3'b000, cur_hd, cur_us};
+                            res_bytes[1] <= 8'h00;
+                            res_bytes[2] <= 8'h00;
+                            res_bytes[3] <= cur_c;
+                            res_bytes[4] <= cur_h;
+                            res_bytes[5] <= cur_r;
+                            res_bytes[6] <= cur_n;
+                            res_idx      <= 3'd0;
+                            res_total    <= 3'd7;
+                            tc_latched   <= 1'b0;
+                            intrq        <= 1'b1;
+                            state        <= ST_RESULT;
+                        end else begin
+                            state <= ST_EXEC_WR_PAD;
                         end
                     end
                 end

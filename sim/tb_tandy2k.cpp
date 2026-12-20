@@ -63,6 +63,27 @@ static void report_ax(std::vector<uint8_t>& b, size_t& p) {
     out_dx_ax(b, p);
 }
 
+// Helper: send byte `val` to 8272A FDC data port (0x0032), polling MSR (0x0030) for RQM=1, DIO=0
+static void fdc_send(std::vector<uint8_t>& b, size_t& p, uint8_t val) {
+    size_t poll = p;
+    in_al_imm(b, p, 0x30);
+    emit8(b, p, 0x24); emit8(b, p, 0xC0); // and al, 0xC0
+    emit8(b, p, 0x3C); emit8(b, p, 0x80); // cmp al, 0x80
+    emit8(b, p, 0x75); emit8(b, p, static_cast<uint8_t>(poll - (p + 1))); // jne poll
+    emit8(b, p, 0xB0); emit8(b, p, val);  // mov al, val
+    out_imm_al(b, p, 0x32);
+}
+
+// Helper: receive byte from 8272A FDC data port (0x0032) into AL, polling MSR (0x0030) for RQM=1, DIO=1
+static void fdc_recv(std::vector<uint8_t>& b, size_t& p) {
+    size_t poll = p;
+    in_al_imm(b, p, 0x30);
+    emit8(b, p, 0x24); emit8(b, p, 0xC0); // and al, 0xC0
+    emit8(b, p, 0x3C); emit8(b, p, 0xC0); // cmp al, 0xC0
+    emit8(b, p, 0x75); emit8(b, p, static_cast<uint8_t>(poll - (p + 1))); // jne poll
+    in_al_imm(b, p, 0x32);
+}
+
 // Build 8 KB synthetic BIOS ROM (mapped at 0xFC000-0xFDFFF and mirrored at 0xFE000-0xFFFFF)
 // CS=0xFE00 at offset 0x0000 -> physical 0xFE000; reset vector at 0x1FF0 -> physical 0xFFFF0.
 static std::vector<uint8_t> build_test_bios() {
@@ -86,6 +107,19 @@ static std::vector<uint8_t> build_test_bios() {
     mov_ax_imm(rom, isr, 0x8000);
     out_dx_ax(rom, isr);
     iret(rom, isr);
+
+    // --- FDC ISR at 0xFE00:0x0480 (vector 0x74 from cascaded PIC0 IR4) ---
+    size_t fisr = 0x0480;
+    mov_ax_imm(rom, fisr, 0x0001);
+    mov_mem_ax(rom, fisr, 0x0512);
+    // Send Non-Specific EOI (0x20) to PIC0 (0x0060)
+    mov_ax_imm(rom, fisr, 0x0020);
+    out_imm_al(rom, fisr, 0x60);
+    // Send Non-Specific EOI (0x8000) to 80186 PCB EOI (0xFF22)
+    mov_dx_imm(rom, fisr, 0xFF22);
+    mov_ax_imm(rom, fisr, 0x8000);
+    out_dx_ax(rom, fisr);
+    iret(rom, fisr);
 
     // --- Main BIOS entry at 0xFE00:0x0000 ---
     size_t pc = 0x0000;
@@ -118,7 +152,7 @@ static std::vector<uint8_t> build_test_bios() {
     report_ax(rom, pc); // Expect 0x0003
     report_checkpoint(rom, pc, 0x0003);
 
-    // Test 3: 8253 PIT Ch0 Mode 3 square wave (divisor 20) + Enable speaker (0x0000 = 0x0D: KBEN|SPKRGATE|SPKRDATA)
+    // Test 3: 8253 PIT Ch0 Mode 3 square wave (divisor 20) + Enable speaker (0x0000 = 0x2D)
     mov_ax_imm(rom, pc, 0x0036); // Ch0, LSB+MSB, Mode 3
     out_imm_al(rom, pc, 0x46);
     mov_ax_imm(rom, pc, 0x0014); // LSB = 20
@@ -195,14 +229,14 @@ static std::vector<uint8_t> build_test_bios() {
     // Select KBDINEN on PPI Port C (pb_sel=1 -> PC=0x02)
     mov_ax_imm(rom, pc, 0x0002);
     out_imm_al(rom, pc, 0x54);
-    // Initialize PIC1 (0x0070/0x0072): ICW1=0x13 (single, edge, ICW4), ICW2=0x48, ICW4=0x01, IMR=0xFE (unmask IR0)
+    // Initialize PIC1 (0x0070/0x0072): ICW1=0x13, ICW2=0x48, ICW4=0x01, IMR=0xFE (unmask IR0)
     mov_ax_imm(rom, pc, 0x0013); out_imm_al(rom, pc, 0x70);
     mov_ax_imm(rom, pc, 0x0048); out_imm_al(rom, pc, 0x72);
     mov_ax_imm(rom, pc, 0x0001); out_imm_al(rom, pc, 0x72);
     mov_ax_imm(rom, pc, 0x00FE); out_imm_al(rom, pc, 0x72);
-    // Configure 80186 PCB INT1CON (0xFF3A) = 0x0021 (Cascade C=1, unmasked, prio 1)
+    // Configure 80186 PCB INT1CON (0xFF3A) = 0x0065 (SFNM, Cascade C=1, unmasked, prio 5)
     mov_dx_imm(rom, pc, 0xFF3A);
-    mov_ax_imm(rom, pc, 0x0021);
+    mov_ax_imm(rom, pc, 0x0065);
     out_dx_ax(rom, pc);
 
     report_checkpoint(rom, pc, 0x0008); // Ready for keyboard IRQ!
@@ -214,7 +248,123 @@ static std::vector<uint8_t> build_test_bios() {
     emit8(rom, pc, 0x85); emit8(rom, pc, 0xC0); // test ax, ax
     emit8(rom, pc, 0x74); emit8(rom, pc, static_cast<uint8_t>(wait_kbd - (pc + 1))); // jz wait_kbd
 
-    report_checkpoint(rom, pc, 0x0009); // ALL DONE!
+    report_checkpoint(rom, pc, 0x0009); // KBD test done
+
+    // Test 10: 8272A FDC READ DATA via 80186 DMA0 + async FLDTC* + cascaded PIC0 IR4
+    // Install IVT[0x74] = 0xFE00:0x0480 at 0x0000:0x01D0
+    mov_ax_imm(rom, pc, 0x0480); mov_mem_ax(rom, pc, 0x01D0);
+    mov_ax_imm(rom, pc, 0xFE00); mov_mem_ax(rom, pc, 0x01D2);
+    mov_ax_imm(rom, pc, 0x0000); mov_mem_ax(rom, pc, 0x0512);
+    // Initialize PIC0 (0x0060/0x0062): ICW1=0x13, ICW2=0x70, ICW4=0x01, IMR=0xEF (unmask IR4)
+    mov_ax_imm(rom, pc, 0x0013); out_imm_al(rom, pc, 0x60);
+    mov_ax_imm(rom, pc, 0x0070); out_imm_al(rom, pc, 0x62);
+    mov_ax_imm(rom, pc, 0x0001); out_imm_al(rom, pc, 0x62);
+    mov_ax_imm(rom, pc, 0x00EF); out_imm_al(rom, pc, 0x62);
+    // Configure 80186 PCB INT0CON (0xFF38) = 0x0060 (SFNM, Cascade C=1, unmasked, prio 0)
+    mov_dx_imm(rom, pc, 0xFF38);
+    mov_ax_imm(rom, pc, 0x0060);
+    out_dx_ax(rom, pc);
+    // Setup DMA0: SRC=IO 0x0080, DST=MEM 0x1B000, TC=512, CON=0xA266
+    mov_dx_imm(rom, pc, 0xFFC0); mov_ax_imm(rom, pc, 0x0080); out_dx_ax(rom, pc);
+    mov_dx_imm(rom, pc, 0xFFC2); mov_ax_imm(rom, pc, 0x0000); out_dx_ax(rom, pc);
+    mov_dx_imm(rom, pc, 0xFFC4); mov_ax_imm(rom, pc, 0xB000); out_dx_ax(rom, pc);
+    mov_dx_imm(rom, pc, 0xFFC6); mov_ax_imm(rom, pc, 0x0001); out_dx_ax(rom, pc);
+    mov_dx_imm(rom, pc, 0xFFC8); mov_ax_imm(rom, pc, 0x0200); out_dx_ax(rom, pc);
+    mov_dx_imm(rom, pc, 0xFFCA); mov_ax_imm(rom, pc, 0xA266); out_dx_ax(rom, pc);
+    // DMA mux (0x0002) = 0x01 (enable ch0 -> DRQ0)
+    mov_ax_imm(rom, pc, 0x0001);
+    out_imm_al(rom, pc, 0x02);
+    // Issue FDC SPECIFY (0x03, 0xE0, 0x8C) (DMA mode)
+    fdc_send(rom, pc, 0x03);
+    fdc_send(rom, pc, 0xE0);
+    fdc_send(rom, pc, 0x8C);
+    // Issue FDC READ DATA (0x66, 0, 0, 0, 1, 2, 9, 0x2A, 0xFF)
+    fdc_send(rom, pc, 0x66);
+    fdc_send(rom, pc, 0x00);
+    fdc_send(rom, pc, 0x00);
+    fdc_send(rom, pc, 0x00);
+    fdc_send(rom, pc, 0x01);
+    fdc_send(rom, pc, 0x02);
+    fdc_send(rom, pc, 0x09);
+    fdc_send(rom, pc, 0x2A);
+    fdc_send(rom, pc, 0xFF);
+    // Wait until DMA0 TC stops (CON[1] == 0)
+    size_t wait_dma = pc;
+    mov_dx_imm(rom, pc, 0xFFCA);
+    emit8(rom, pc, 0xED); // in ax, dx
+    emit8(rom, pc, 0xA8); emit8(rom, pc, 0x02); // test al, 0x02
+    emit8(rom, pc, 0x75); emit8(rom, pc, static_cast<uint8_t>(wait_dma - (pc + 1))); // jnz wait_dma
+    // Pulse async FLDTC* by reading port 0x0004
+    in_al_imm(rom, pc, 0x04);
+    // Wait for FDC ISR (PIC0 IR4, vector 0x74) to set [0x0512]
+    size_t wait_fdc_irq = pc;
+    mov_ax_mem(rom, pc, 0x0512);
+    emit8(rom, pc, 0x85); emit8(rom, pc, 0xC0); // test ax, ax
+    emit8(rom, pc, 0x74); emit8(rom, pc, static_cast<uint8_t>(wait_fdc_irq - (pc + 1))); // jz wait_fdc_irq
+    // Read 7 result bytes: capture ST0 (res[0] -> BL) and R (res[5] -> BH)
+    fdc_recv(rom, pc); emit8(rom, pc, 0x88); emit8(rom, pc, 0xC3); // mov bl, al (ST0)
+    fdc_recv(rom, pc); // ST1
+    fdc_recv(rom, pc); // ST2
+    fdc_recv(rom, pc); // C
+    fdc_recv(rom, pc); // H
+    fdc_recv(rom, pc); emit8(rom, pc, 0x88); emit8(rom, pc, 0xC7); // mov bh, al (R)
+    fdc_recv(rom, pc); // N
+    emit8(rom, pc, 0x89); emit8(rom, pc, 0xD8); // mov ax, bx
+    report_ax(rom, pc); // Expect 0x0200 (R=2, ST0=0x00)
+    report_checkpoint(rom, pc, 0x000A);
+
+    // Read DMA'd sector word at 0x1B00:0000 (expect 0x9942)
+    mov_ax_imm(rom, pc, 0x1B00);
+    mov_es_ax(rom, pc);
+    emit8(rom, pc, 0x26); emit8(rom, pc, 0xA1); emit16(rom, pc, 0x0000); // mov ax, es:[0]
+    report_ax(rom, pc); // Expect 0x9942
+    // Verify last byte at 0x1B00:01FF (expect 0x77)
+    emit8(rom, pc, 0x26); emit8(rom, pc, 0xA0); emit16(rom, pc, 0x01FF); // mov al, es:[01FFh]
+    emit8(rom, pc, 0xB4); emit8(rom, pc, 0x00); // mov ah, 0
+    mov_dx_imm(rom, pc, 0x03F6);
+    out_dx_ax(rom, pc); // Expect 0x0077
+    report_checkpoint(rom, pc, 0x000B);
+
+    // Test 11: CRT9007 R16h reset, R15h start, R18h/R19h cursor readback, 0x0174 status, text glyph scanout
+    // Disable Hi-Res board (0x01A0 = 0x00)
+    mov_dx_imm(rom, pc, 0x01A0); mov_ax_imm(rom, pc, 0x0000); out_dx_al(rom, pc);
+    // Reset CRT9007 (R16h = 0x012C)
+    mov_dx_imm(rom, pc, 0x012C); mov_ax_imm(rom, pc, 0x0000); out_dx_al(rom, pc);
+    // Program VRAM base = 3 (0x18000) via 0x0101 = 0xC3
+    mov_dx_imm(rom, pc, 0x0101); mov_ax_imm(rom, pc, 0x00C3); out_dx_al(rom, pc);
+    // Program R0Ch = 0x00, R0Dh = 0x36 (table_start = 0x3600 -> 0x18000 + 0x6C00 = 0x1EC00)
+    mov_dx_imm(rom, pc, 0x0118); mov_ax_imm(rom, pc, 0x0000); out_dx_al(rom, pc);
+    mov_dx_imm(rom, pc, 0x011A); mov_ax_imm(rom, pc, 0x0036); out_dx_al(rom, pc);
+    // Program cursor row R18h (0x0130) = 0x05, col R19h (0x0132) = 0x12
+    mov_dx_imm(rom, pc, 0x0130); mov_ax_imm(rom, pc, 0x0005); out_dx_al(rom, pc);
+    mov_dx_imm(rom, pc, 0x0132); mov_ax_imm(rom, pc, 0x0012); out_dx_al(rom, pc);
+    // Start CRT9007 (R15h = 0x012A)
+    mov_dx_imm(rom, pc, 0x012A); mov_ax_imm(rom, pc, 0x0000); out_dx_al(rom, pc);
+    // Fill char RAM 0xF800:0000..001E (char 0x00) with solid 0xFF (16 rows, low bytes)
+    mov_ax_imm(rom, pc, 0xF800);
+    mov_es_ax(rom, pc);
+    mov_cx_imm(rom, pc, 16);
+    emit8(rom, pc, 0x31); emit8(rom, pc, 0xFF); // xor di, di
+    size_t fill_chr = pc;
+    emit8(rom, pc, 0xB0); emit8(rom, pc, 0xFF); // mov al, 0xFF
+    emit8(rom, pc, 0x26); emit8(rom, pc, 0x88); emit8(rom, pc, 0x05); // mov es:[di], al
+    emit8(rom, pc, 0x83); emit8(rom, pc, 0xC7); emit8(rom, pc, 0x02); // add di, 2
+    emit8(rom, pc, 0xE2); emit8(rom, pc, static_cast<uint8_t>(fill_chr - (pc + 1))); // loop fill_chr
+    // Set palette[5] (0x018A) = 0x0F (white)
+    mov_dx_imm(rom, pc, 0x018A); mov_ax_imm(rom, pc, 0x000F); out_dx_al(rom, pc);
+    // Write char 0x00 attr 0x00 to VRAM 0x1EC0:0000..009E
+    mov_ax_imm(rom, pc, 0x1EC0);
+    mov_es_ax(rom, pc);
+    mov_cx_imm(rom, pc, 80);
+    emit8(rom, pc, 0x31); emit8(rom, pc, 0xFF); // xor di, di
+    mov_ax_imm(rom, pc, 0x0000);
+    emit8(rom, pc, 0xF3); emit8(rom, pc, 0xAB); // rep stosw
+    // Read back cursor row (0x0170) -> BL, col (0x0172) -> BH
+    mov_dx_imm(rom, pc, 0x0170); in_al_dx(rom, pc); emit8(rom, pc, 0x88); emit8(rom, pc, 0xC3);
+    mov_dx_imm(rom, pc, 0x0172); in_al_dx(rom, pc); emit8(rom, pc, 0x88); emit8(rom, pc, 0xC7);
+    emit8(rom, pc, 0x89); emit8(rom, pc, 0xD8); // mov ax, bx
+    report_ax(rom, pc); // Expect 0x1205 (col=0x12, row=0x05)
+    report_checkpoint(rom, pc, 0x000C); // ALL DONE!
     hlt(rom, pc);
 
     // --- Reset vector at 0x1FF0 (physical 0xFFFF0): JMP FAR 0xFE00:0x0000 ---
@@ -288,40 +438,62 @@ int main(int argc, char** argv) {
     tick();
     dut->img_mounted = 0;
 
+    // 3. Mount a 720 KB (80x2x9x512) virtual floppy on drive 0
+    dut->img_size    = 737280ULL;
+    dut->img_mounted = 0x1;
+    tick();
+    dut->img_mounted = 0;
+
     // Virtual HD sector 0 data: starts with 0x55, 0xAA (little-endian 0xAA55)
     uint8_t hd_sec0[512];
     memset(hd_sec0, 0x33, sizeof(hd_sec0));
     hd_sec0[0] = 0x55;
     hd_sec0[1] = 0xAA;
 
-    // Tracking test results
-    uint16_t last_cp       = 0;
-    uint16_t val_ram       = 0;
-    uint16_t val_ppi_rev   = 0;
-    uint16_t val_hires_st  = 0;
-    uint16_t val_rtc_hdr   = 0;
-    uint16_t val_hdc_sig   = 0;
-    uint16_t val_kbd_isr   = 0;
-    bool     spkr_hi       = false;
-    bool     spkr_lo       = false;
-    bool     vga_white_pix = false;
-    bool     kbd_injected  = false;
-    int      sd_serving    = 0;
-    int      sd_byte_idx   = 0;
+    // Virtual Floppy A sector 0 data: starts with 0x42, 0x99 (little-endian 0x9942), ends with 0x77
+    uint8_t fd_sec0[512];
+    for (int i = 0; i < 512; i++) fd_sec0[i] = static_cast<uint8_t>(i & 0xFF);
+    fd_sec0[0]   = 0x42;
+    fd_sec0[1]   = 0x99;
+    fd_sec0[511] = 0x77;
 
-    const int MAX_CYCLES = 1200000;
+    // Tracking test results
+    uint16_t last_cp        = 0;
+    uint16_t val_ram        = 0;
+    uint16_t val_ppi_rev    = 0;
+    uint16_t val_hires_st   = 0;
+    uint16_t val_rtc_hdr    = 0;
+    uint16_t val_hdc_sig    = 0;
+    uint16_t val_kbd_isr    = 0;
+    uint16_t val_fdc_res    = 0;
+    uint16_t val_fdc_word   = 0;
+    uint16_t val_fdc_last   = 0;
+    uint16_t val_crt_cur    = 0;
+    bool     spkr_hi        = false;
+    bool     spkr_lo        = false;
+    bool     vga_white_pix  = false;
+    bool     text_white_pix = false;
+    bool     kbd_injected   = false;
+    int      sd_serving     = 0; // bitmask 1=fd0, 4=hd2
+    int      sd_byte_idx    = 0;
+
+    const int MAX_CYCLES = 2400000;
     for (int cyc = 0; cyc < MAX_CYCLES; cyc++) {
         tick();
 
-        // Virtual SD card handler for HDC (drive 2)
-        if (!sd_serving && (dut->sd_rd & 0x4)) {
-            sd_serving  = 1;
+        // Virtual SD card handler for Floppy A (drive 0) and HDC (drive 2)
+        if (!sd_serving && (dut->sd_rd & 0x1)) {
+            sd_serving  = 0x1;
+            sd_byte_idx = 0;
+            dut->sd_ack = 0x1;
+        } else if (!sd_serving && (dut->sd_rd & 0x4)) {
+            sd_serving  = 0x4;
             sd_byte_idx = 0;
             dut->sd_ack = 0x4;
         } else if (sd_serving) {
             if (sd_byte_idx < 512) {
                 dut->sd_buff_addr = sd_byte_idx;
-                dut->sd_buff_dout = hd_sec0[sd_byte_idx];
+                dut->sd_buff_dout = (sd_serving == 0x1) ? fd_sec0[sd_byte_idx] : hd_sec0[sd_byte_idx];
                 dut->sd_buff_wr   = 1;
                 sd_byte_idx++;
             } else {
@@ -335,10 +507,13 @@ int main(int argc, char** argv) {
         if (dut->audio_l == 0x1800) spkr_hi = true;
         if (dut->audio_l == 0xE800) spkr_lo = true;
 
-        // Observe Hi-Res white pixel output
+        // Observe Hi-Res white pixel output (before checkpoint 0x000C) and Text-mode white pixel output (after 0x000C)
         if (dut->ce_pix && dut->vga_de &&
             dut->vga_r == 0xFF && dut->vga_g == 0xFF && dut->vga_b == 0xFF) {
-            vga_white_pix = true;
+            if (last_cp < 0x000C)
+                vga_white_pix = true;
+            else
+                text_white_pix = true;
         }
 
         // Observe debug I/O writes from test BIOS
@@ -360,39 +535,49 @@ int main(int argc, char** argv) {
                     case 0x0004: val_hires_st = data; break;
                     case 0x0005: val_rtc_hdr  = data; break;
                     case 0x0006: val_hdc_sig  = data; break;
+                    case 0x0009: val_fdc_res  = data; break;
+                    case 0x000A: val_fdc_word = data; break;
+                    case 0x000B: val_crt_cur  = data; break;
                     default: break;
                 }
             } else if (port == 0x03F4) {
                 val_kbd_isr = data;
                 printf("[cyc %6d] Keyboard ISR received scancode 0x%02X\n", cyc, data & 0xFF);
+            } else if (port == 0x03F6) {
+                val_fdc_last = data;
             }
         }
 
-        if (last_cp == 0x0009 && spkr_hi && spkr_lo && vga_white_pix) {
+        if (last_cp == 0x000C && spkr_hi && spkr_lo && vga_white_pix && text_white_pix) {
             break;
         }
     }
 
     int fails = 0;
     auto check = [&](const char* name, bool ok, uint32_t got, uint32_t exp) {
-        printf("  %-36s : %s (got=0x%X, exp=0x%X)\n", name, ok ? "PASS" : "FAIL", got, exp);
+        printf("  %-38s : %s (got=0x%X, exp=0x%X)\n", name, ok ? "PASS" : "FAIL", got, exp);
         if (!ok) fails++;
     };
 
     printf("\n=== Tandy 2000 Full-System Simulation Results ===\n");
-    check("BIOS boot & final checkpoint",     last_cp == 0x0009,      last_cp,      0x0009);
-    check("System RAM R/W (0xA55A)",          val_ram == 0xA55A,      val_ram,      0xA55A);
-    check("8255A PPI PCB rev (0x03)",         val_ppi_rev == 0x0003,  val_ppi_rev,  0x0003);
-    check("8253 PIT speaker PCM toggle",      spkr_hi && spkr_lo,     spkr_hi && spkr_lo, 1);
-    check("Hi-Res board status (0x02)",       val_hires_st == 0x0002, val_hires_st, 0x0002);
-    check("Hi-Res 3-plane white VGA pixel",   vga_white_pix,          vga_white_pix, 1);
-    check("Clock/Mouse RTC header ('R')",     val_rtc_hdr == 0x0052,  val_rtc_hdr,  0x0052);
-    check("WD1010 HDC sector 0 read (0xAA55)",val_hdc_sig == 0xAA55,  val_hdc_sig,  0xAA55);
-    check("Cascaded PIC1 KBD ISR (0x1E)",     val_kbd_isr == 0x001E,  val_kbd_isr,  0x001E);
+    check("BIOS boot & final checkpoint",       last_cp == 0x000C,      last_cp,      0x000C);
+    check("System RAM R/W (0xA55A)",            val_ram == 0xA55A,      val_ram,      0xA55A);
+    check("8255A PPI PCB rev (0x03)",           val_ppi_rev == 0x0003,  val_ppi_rev,  0x0003);
+    check("8253 PIT speaker PCM toggle",        spkr_hi && spkr_lo,     spkr_hi && spkr_lo, 1);
+    check("Hi-Res board status (0x02)",         val_hires_st == 0x0002, val_hires_st, 0x0002);
+    check("Hi-Res 3-plane white VGA pixel",     vga_white_pix,          vga_white_pix, 1);
+    check("Clock/Mouse RTC header ('R')",       val_rtc_hdr == 0x0052,  val_rtc_hdr,  0x0052);
+    check("WD1010 HDC sector 0 read (0xAA55)",  val_hdc_sig == 0xAA55,  val_hdc_sig,  0xAA55);
+    check("Cascaded PIC1 KBD ISR (0x1E)",       val_kbd_isr == 0x001E,  val_kbd_isr,  0x001E);
+    check("8272A FDC DMA0+FLDTC result (0x0200)", val_fdc_res == 0x0200, val_fdc_res, 0x0200);
+    check("8272A FDC DMA0 word 0 (0x9942)",     val_fdc_word == 0x9942, val_fdc_word, 0x9942);
+    check("8272A FDC DMA0 byte 511 (0x77)",     val_fdc_last == 0x0077, val_fdc_last, 0x0077);
+    check("CRT9007 cursor R18/R19 (0x1205)",    val_crt_cur == 0x1205,  val_crt_cur,  0x1205);
+    check("CRT9007 text glyph white VGA pixel", text_white_pix,         text_white_pix, 1);
 
     delete dut;
     if (fails == 0) {
-        printf("\nALL 9 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 14 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);
