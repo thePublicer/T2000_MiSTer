@@ -113,30 +113,33 @@ module tandy2k_video (
     endfunction
 
     // =========================================================================
-    // CRT9007 VPAC Registers
+    // CRT9007 VPAC Registers (R00h..R1Ah)
     // =========================================================================
-    logic [7:0]  vpac_regs [0:24];
+    logic [7:0]  vpac_regs [0:26];
     logic [13:0] table_start;       // {vpac_regs[13][5:0], vpac_regs[12]}
-    logic [13:0] cursor_addr;       // {vpac_regs[20][5:0], vpac_regs[19]}
     logic [4:0]  lines_per_row;     // vpac_regs[8][4:0] (default 15 -> 16 lines)
     logic        vpac_started;
-    logic        vpac_irq_en;       // vpac_regs[23][0]
     logic        vpac_irq_pend;
+    logic        vpac_frame_tmr;
+    logic        odd_field;
     logic        in_vretrace;
 
-    assign table_start   = {vpac_regs[13][5:0], vpac_regs[12]};
-    assign cursor_addr   = {vpac_regs[20][5:0], vpac_regs[19]};
-    assign lines_per_row = (vpac_regs[8][4:0] == 5'd0) ? 5'd15 : vpac_regs[8][4:0];
-    assign vpac_int      = vpac_irq_pend && vpac_irq_en;
+    wire vpac_ie_vretrace = vpac_regs[26][6]; // R1Ah bit 6: IE_VERTICAL_RETRACE
+    wire vpac_ie_frame    = vpac_regs[26][0]; // R1Ah bit 0: IE_FRAME_TIMER
 
-    // VPAC register readback
+    assign table_start   = {vpac_regs[13][5:0], vpac_regs[12]};
+    assign lines_per_row = (vpac_regs[8][4:0] == 5'd0) ? 5'd15 : vpac_regs[8][4:0];
+    assign vpac_int      = vpac_irq_pend;
+
+    // VPAC register readback (matches MAME crt9007.cpp)
     always_comb begin
         case (vpac_reg)
-            6'h38:   vpac_rdata = {vpac_irq_pend, in_vretrace, vpac_irq_pend, 5'b00000};
-            6'h39:   vpac_rdata = 8'h00;
-            6'h3A:   vpac_rdata = vpac_regs[19];
-            6'h3B:   vpac_rdata = vpac_regs[20];
-            default: vpac_rdata = (vpac_reg <= 6'd24) ? vpac_regs[vpac_reg[4:0]] : 8'hFF;
+            6'h38:   vpac_rdata = vpac_regs[24]; // VERTICAL_CURSOR (R18h)
+            6'h39:   vpac_rdata = vpac_regs[25]; // HORIZONTAL_CURSOR (R19h)
+            6'h3A:   vpac_rdata = {vpac_irq_pend, in_vretrace, 3'b000, odd_field, 1'b0, vpac_frame_tmr};
+            6'h3B:   vpac_rdata = 8'h00;         // VERTICAL_LIGHT_PEN
+            6'h3C:   vpac_rdata = 8'h00;         // HORIZONTAL_LIGHT_PEN
+            default: vpac_rdata = (vpac_reg <= 6'd26) ? vpac_regs[vpac_reg[4:0]] : 8'hFF;
         endcase
     end
 
@@ -296,11 +299,17 @@ module tandy2k_video (
     assign in_vretrace = (line_cnt >= VISIBLE_LINES);
 
     // =========================================================================
-    // Character & Hi-Res Scanout Pipeline
+    // Character & Hi-Res Scanout Pipeline (2-stage BRAM lookahead)
     // =========================================================================
     logic [6:0]  next_char_col;
+    logic [6:0]  lookahead_col;
+    logic [6:0]  raw_next_col;
     assign next_char_col = (char_cnt < VISIBLE_CHARS) ? char_cnt : 7'd0;
-    assign drb_rd_col    = next_char_col;
+    assign raw_next_col  = (char_cnt == (CHARS_PER_LINE - 1)) ? 7'd0 : (char_cnt + 7'd1);
+    assign lookahead_col = (dot_cnt >= (char_dots_max - 4'd1))
+                         ? ((raw_next_col < VISIBLE_CHARS) ? raw_next_col : 7'd0)
+                         : next_char_col;
+    assign drb_rd_col    = lookahead_col;
 
     // Character RAM address for current cell and scanline
     assign char_vid_addr = {cur_cell[7:0], row_sl[3:0]};
@@ -308,8 +317,10 @@ module tandy2k_video (
     // Hi-Res byte address: (y * 80) + sx = (y * 64 + y * 16) + sx
     // Word address = byte_addr[14:1], byte select = byte_addr[0]
     logic [14:0] hires_byte_addr;
-    assign hires_byte_addr = ({line_cnt[8:0], 6'd0} + {2'b00, line_cnt[8:0], 4'd0}) + {8'd0, next_char_col};
-    assign hires_vid_waddr = hires_byte_addr[14:1];
+    logic [14:0] hires_lookahead_baddr;
+    assign hires_byte_addr       = ({line_cnt[8:0], 6'd0} + {2'b00, line_cnt[8:0], 4'd0}) + {8'd0, next_char_col};
+    assign hires_lookahead_baddr = ({line_cnt[8:0], 6'd0} + {2'b00, line_cnt[8:0], 4'd0}) + {8'd0, lookahead_col};
+    assign hires_vid_waddr       = hires_lookahead_baddr[14:1];
 
     // Shift registers loaded at dot_cnt == 0
     logic [7:0]  text_shift;
@@ -317,66 +328,68 @@ module tandy2k_video (
     logic        cursor_latch;
     logic [7:0]  hires_sh0, hires_sh1, hires_sh2;
 
-    // Current character address for cursor match
-    logic [13:0] cur_char_addr;
-    assign cur_char_addr = table_start + ({9'd0, row_idx} * 14'd80) + {7'd0, next_char_col};
-
     // Blink clocks (~2 Hz cursor blink, ~1 Hz character blink)
     wire cursor_blink_on = !frame_cnt[4];
     wire char_blink_off  = frame_cnt[5];
 
+    // Row/column cursor match using CRT9007 R18h (row) and R19h (col)
+    wire cursor_match = (row_idx == vpac_regs[24][4:0]) &&
+                        (next_char_col == vpac_regs[25][6:0]) &&
+                        cursor_blink_on;
+
     /* verilator lint_off UNUSEDSIGNAL */
     logic unused_signals;
-    assign unused_signals = vpac_rd | char_ram_rd | vidouts | hires_en[0];
+    assign unused_signals = char_ram_rd | vidouts | hires_en[0];
     /* verilator lint_on UNUSEDSIGNAL */
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
-            vram_base     <= 5'd0;
-            clkspd        <= 1'b0;
-            clkcnt        <= 1'b1; // 640x400 (8 dots/char) out of reset
-            vidouts       <= 1'b0;
-            hires_bank    <= 2'd0;
-            hires_en      <= 2'd0;
+            vram_base      <= 5'd0;
+            clkspd         <= 1'b0;
+            clkcnt         <= 1'b1; // 640x400 (8 dots/char) out of reset
+            vidouts        <= 1'b0;
+            hires_bank     <= 2'd0;
+            hires_en       <= 2'd0;
             for (int i = 0; i < 8; i++)
                 colpal[i] <= 4'(i);
-            for (int i = 0; i < 25; i++)
+            for (int i = 0; i < 27; i++)
                 vpac_regs[i] <= 8'h00;
-            vpac_regs[0]  <= 8'd105;
-            vpac_regs[1]  <= 8'd79;
-            vpac_regs[7]  <= 8'd24;
-            vpac_regs[8]  <= 8'd15;
-            vpac_started  <= 1'b1;
-            vpac_irq_en   <= 1'b0;
-            vpac_irq_pend <= 1'b0;
+            vpac_regs[0]   <= 8'd105;
+            vpac_regs[1]   <= 8'd79;
+            vpac_regs[7]   <= 8'd24;
+            vpac_regs[8]   <= 8'd15;
+            vpac_started   <= 1'b1;
+            vpac_irq_pend  <= 1'b0;
+            vpac_frame_tmr <= 1'b0;
+            odd_field      <= 1'b0;
 
-            dot_cnt       <= 4'd0;
-            char_cnt      <= 7'd0;
-            line_cnt      <= 9'd0;
-            row_idx       <= 5'd0;
-            row_sl        <= 5'd0;
-            frame_cnt     <= 6'd0;
-            drb_read_sel  <= 1'b0;
+            dot_cnt        <= 4'd0;
+            char_cnt       <= 7'd0;
+            line_cnt       <= 9'd0;
+            row_idx        <= 5'd0;
+            row_sl         <= 5'd0;
+            frame_cnt      <= 6'd0;
+            drb_read_sel   <= 1'b0;
 
-            dma_busy      <= 1'b0;
-            dma_col       <= 7'd0;
-            dma_row_base  <= 14'd0;
+            dma_busy       <= 1'b0;
+            dma_col        <= 7'd0;
+            dma_row_base   <= 14'd0;
 
-            text_shift    <= 8'h00;
-            attr_latch    <= 8'h00;
-            cursor_latch  <= 1'b0;
-            hires_sh0     <= 8'h00;
-            hires_sh1     <= 8'h00;
-            hires_sh2     <= 8'h00;
+            text_shift     <= 8'h00;
+            attr_latch     <= 8'h00;
+            cursor_latch   <= 1'b0;
+            hires_sh0      <= 8'h00;
+            hires_sh1      <= 8'h00;
+            hires_sh2      <= 8'h00;
 
-            vga_r         <= 8'h00;
-            vga_g         <= 8'h00;
-            vga_b         <= 8'h00;
-            vga_hs        <= 1'b0;
-            vga_vs        <= 1'b0;
-            vga_hblank    <= 1'b1;
-            vga_vblank    <= 1'b1;
-            vga_de        <= 1'b0;
+            vga_r          <= 8'h00;
+            vga_g          <= 8'h00;
+            vga_b          <= 8'h00;
+            vga_hs         <= 1'b0;
+            vga_vs         <= 1'b0;
+            vga_hblank     <= 1'b1;
+            vga_vblank     <= 1'b1;
+            vga_de         <= 1'b0;
         end else begin
             // -----------------------------------------------------------------
             // Host Register Writes
@@ -403,22 +416,23 @@ module tandy2k_video (
             end
 
             if (vpac_wr) begin
-                if (vpac_reg <= 6'd24)
+                if (vpac_reg <= 6'd26)
                     vpac_regs[vpac_reg[4:0]] <= vpac_wdata;
+            end
+
+            // R15h (0x15): Start operation; R16h (0x16): Software reset (triggered on read OR write)
+            if (vpac_wr || vpac_rd) begin
                 if (vpac_reg == 6'h15) begin
-                    // Software reset
-                    vpac_started  <= 1'b0;
-                    vpac_irq_pend <= 1'b0;
-                end else if (vpac_reg == 6'h16) begin
-                    // Start operation
                     vpac_started <= 1'b1;
-                end else if (vpac_reg == 6'h17) begin
-                    vpac_irq_en <= vpac_wdata[0];
+                end else if (vpac_reg == 6'h16) begin
+                    vpac_started   <= 1'b0;
+                    vpac_irq_pend  <= 1'b0;
+                    vpac_frame_tmr <= 1'b0;
                 end
             end
 
-            // Reading VPAC status register (0x38) clears pending VSYNC interrupt
-            if (vpac_rd && (vpac_reg == 6'h38)) begin
+            // Reading VPAC status register (0x3A / port 0x0174) clears pending interrupt
+            if (vpac_rd && (vpac_reg == 6'h3A)) begin
                 vpac_irq_pend <= 1'b0;
             end
 
@@ -451,7 +465,7 @@ module tandy2k_video (
                 if (dot_cnt == 4'd0) begin
                     text_shift   <= char_vid_q;
                     attr_latch   <= cur_cell[15:8];
-                    cursor_latch <= (cur_char_addr == cursor_addr) && cursor_blink_on;
+                    cursor_latch <= cursor_match;
 
                     hires_sh0    <= hires_byte_addr[0] ? hires_vid_q0[15:8] : hires_vid_q0[7:0];
                     hires_sh1    <= hires_byte_addr[0] ? hires_vid_q1[15:8] : hires_vid_q1[7:0];
@@ -498,7 +512,7 @@ module tandy2k_video (
                     if (dot_cnt == 4'd0) begin
                         dot_bit  = char_vid_q[7];
                         attr_cur = cur_cell[15:8];
-                        curs_cur = (cur_char_addr == cursor_addr) && cursor_blink_on;
+                        curs_cur = cursor_match;
                     end else if (dot_cnt < 4'd8) begin
                         dot_bit  = text_shift[6];
                         attr_cur = attr_latch;
@@ -536,11 +550,12 @@ module tandy2k_video (
 
                         if (line_cnt == (TOTAL_LINES - 1)) begin
                             // Start of new frame (line 0)
-                            line_cnt     <= 9'd0;
-                            row_idx      <= 5'd0;
-                            row_sl       <= 5'd0;
-                            frame_cnt    <= frame_cnt + 6'd1;
-                            drb_read_sel <= ~drb_read_sel;
+                            line_cnt       <= 9'd0;
+                            row_idx        <= 5'd0;
+                            row_sl         <= 5'd0;
+                            frame_cnt      <= frame_cnt + 6'd1;
+                            drb_read_sel   <= ~drb_read_sel;
+                            vpac_frame_tmr <= 1'b0;
 
                             // Pre-fetch row 1 during row 0 display
                             if (vpac_started && !hires_en[1]) begin
@@ -551,9 +566,12 @@ module tandy2k_video (
                         end else begin
                             line_cnt <= line_cnt + 9'd1;
 
-                            // Trigger VSYNC interrupt at start of vertical blank (line 400)
+                            // Trigger vertical retrace / frame timer interrupt at start of vblank (line 400)
                             if (line_cnt == (VISIBLE_LINES - 1)) begin
-                                vpac_irq_pend <= 1'b1;
+                                odd_field      <= ~odd_field;
+                                vpac_frame_tmr <= 1'b1;
+                                if (vpac_ie_vretrace || vpac_ie_frame)
+                                    vpac_irq_pend <= 1'b1;
                             end
 
                             // Pre-fetch row 0 on the last blanking line (line 438 -> ready for line 0)
