@@ -13,9 +13,9 @@ Living checklist of completed baseline features and planned work across FPGA har
 - [x] `rtl/tandy2k_hdc.sv`: WD1010/WD1100-11 HDC (`0x026C`, `0x0270-0x027F`) with 10 MB/20 MB geometry selection, `CMD_WRITE_FORMAT` interleave-table handling, multi-sector CHS wrap, bounds/not-ready checks, master-reset `reg_sdh <= 8'h20` fix, and mount persistence across CPU/OSD reset.
 - [x] `rtl/tandy2k_video.sv`: CRT9007 VPAC + dual CRT9212 DRB + CRT9021B VAC text mode (power-on blanking, Sequential & Contiguous Row Table DMA modes) + 3-plane 640×400 8-color Hi-Res board (`0xE0000-0xE7FFF`, palette `0x0180-0x018F`, plane select `0x01A0`).
 - [x] `rtl/tandy2k_kbd.sv`: PS/2 Set-2 → Tandy 2000 HLE scancode translator (`PIC1 IR0`).
-- [x] `rtl/tandy2k_clkmouse.sv`: SAB3019-compatible RTC (synced from MiSTer `RTC`) + PS/2 mouse adapter (`0x02FC-0x02FF`, `PIC1 IR2`).
+- [x] `rtl/tandy2k_clkmouse.sv`: SAB3019-compatible 4-register BCD RTC (Month/Date/Hours/Minutes with full rollover and masked readback, synced from MiSTer `RTC`) + 3-button PS/2 mouse adapter (`0x02FC-0x02FF`, `PIC1 IR2`).
 - [x] `rtl/tandy2k_ddram.sv`: Configurable 128 KB–896 KB system RAM in MiSTer DDR3.
-- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, and 15/15 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
+- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 20/20 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
 
 ## 2. MiSTer FPGA Build & Hardware Verification
 
@@ -49,19 +49,19 @@ Living checklist of completed baseline features and planned work across FPGA har
 
 ## 5. Peripherals & System Accuracy
 
-- [ ] `rtl/tandy2k_clkmouse.sv`: Implement full BCD minute/hour/day rollover in the internal 1 Hz clock fallback (between `hps_io` RTC syncs) and test `CLOCKGET`, `CLOCKSET`, and `MOUSE.SYS` in MS-DOS 2.11 and Windows 1.x.
+- [ ] `rtl/tandy2k_clkmouse.sv`: Test `CLOCKGET`, `CLOCKSET`, and `MOUSE.SYS` in MS-DOS 2.11 *(SAB3019 BCD minute/hour/date/month rollover, `MOUSE.EXE`, and Windows 1.01 `TANMOUSE.DRV` verified — see Sections 7–8)*.
 - [ ] `rtl/tandy2k_kbd.sv`: Verify full Tandy 2000 special key mappings (`HOLD`, `PRINT`, `F1`–`F12`, numeric keypad, `Ctrl+Alt+Del`), typematic repeat, and keyboard LED handling.
 - [ ] `rtl/i8251a_uart.sv` & `rtl/i8255a_ppi.sv`: Add regression tests for 8251A TX/RX loopback with the 8253 Ch1 baud clock and 8255A Centronics printer handshake.
 - [ ] Audit `s80x86` 80186 instruction timing and 8.000 MHz pacing accuracy against real Tandy 2000 hardware.
 
 ## 6. Verilator Simulator & Documentation (`sim/`, `Readme.md`)
 
-- [ ] Expand automated tests (`sim/tb_tandy2k.cpp` and headless runs) to cover formatted HD boot, Hi-Res frame rendering, mouse IRQ packets (`'M'`, `'B'`, `'A'`), and UART loopback.
+- [ ] Expand automated tests (`sim/tb_tandy2k.cpp` and headless runs) to cover formatted HD boot, Hi-Res frame rendering, button/40 Hz mouse IRQ packets (`'B'`, `'A'`), and UART loopback *(event-driven `'M'` packet, idle status `0x70`, and SAB3019 Set/Read RTC round-trip added — 20/20 passing)*.
 - [ ] Add Dear ImGui enhancements:
   - Drive activity indicators (`led_fdd0`, `led_fdd1`, `led_hd`).
   - In-app blank 10 MB / 20 MB HD image creation.
   - Optional serial / I/O log pane.
-- [ ] Keep `Readme.md` synchronized with codebase updates (e.g., update the automated regression test count from `14` to `15`).
+- [x] Keep `Readme.md` synchronized with codebase updates (automated regression test count updated to `20`).
 
 ## 7. Diagnostic Test Findings (`T2KDIAG.IMD`)
 
@@ -75,11 +75,11 @@ Tested in Verilator (`Vtandy2k_sim --headless`, Rev 2 BIOS, 256 KB RAM) using `D
 - [x] `DIAG2000.OBJ` (I/O Test Program Rev F1.0a): Interrupt Test passed FDC stage (`FDC int. test in progress...: good .`); Port R/W Test (`P → A`) passed `ICC0 (8259) FF/FF Good`, `ICC1 (8259) FF/FF Good`, `PIT (8253) FF/FF Good`, and `PIO (8255) Outputting to Port-A = 55`.
 - [x] `HDDIAG.EXE` (7/27/84, 10 MB HD): `Task Register test in progress` → `Test passes`, entered menu cleanly (literal ANSI escapes because `ANSI.SYS` was not loaded in the minimal boot image).
 - [x] `JHDSYS.EXE` (Apr 2, 1984, 10 MB HD): Passed banner, Drive C selection, `RESTORING THE SELECTED DRIVE TO CYL 0`, Seek prompt (`000 - 305`), and Task Register Single Test (`TASK REGISTER TEST PASSES.`).
-- [x] `MOUSE.EXE` (v1.0): Reset/status handshake (`0x02FF`/`0x02FD`/`0x02FE`) completed cleanly and reached startup `Enter Date (mm/dd)` prompt.
+- [x] `MOUSE.EXE` (v1.0): **Full interactive pass** after `rtl/tandy2k_clkmouse.sv` fixes (SAB3019 Month/Date/Hours/Minutes register mapping & masked readback, active-low Button 3 status bit `0x70`, `dx_acc`/`dy_acc` race fix, delayed IRQ cleanup, and `0x02` Read RTC IRQ). Set Date/Time (`07/20`, `14.30`) verified cleanly as `Date: Jul 20  Time: 14:30` with `Battery is GOOD`, `Button Pressed:` blank when idle and `1` on left button press, and `<M>` Motion Sensor Test displaying `X counter: 00080`, `Y counter: 00015` with `+` crosshair tracking injected `(+50,+25)` + `(+30,-10)` motion deltas.
 - [x] `MEMTST.EXE` (v1.1): Passed Character Generator RAM (`F800`), reported BIOS ROM checksums (`Even = 4A00`, `Odd = 4600`), `<F3>` detected `256 KB` RAM + Hi-Res VRAM (`GRA`), and `<F1>` Checkerboard passed System RAM + Hi-Res VRAM Banks 0–2 with 0 errors. *(Note: no RTL bug — launching via `AUTOEXEC.BAT` with zero prior keystrokes leaves PPI Port C `0x0054 = 0x01` (`LPINEN`) from `IO.SYS`'s boot printer probe (`0x3db5`), matching real hardware; any prior keystroke triggers `IO.SYS`'s keyboard ISR (`0x0df6`) to set `0x0054 = 0x03` (`KBDINEN`).)*
 
 ### Open Issues / Follow-Ups Discovered
-- [ ] **Complete interactive diagnostic passes**: Run full `MOUSE.EXE` RTC set/read & motion test, `DIAG2000.OBJ` keyboard/memory/beeper tests, `JHDSYS.EXE`/`HDDIAG.EXE` sector read/write tests, and `PITT.OBJ` Output Test with simulated RS-232 loopback.
+- [ ] **Complete interactive diagnostic passes**: Run full `DIAG2000.OBJ` keyboard/memory/beeper tests, `JHDSYS.EXE`/`HDDIAG.EXE` sector read/write tests, and `PITT.OBJ` Output Test with simulated RS-232 loopback.
 - [ ] **`dbg_bus_addr` odd-byte port logging**: `dbg_bus_addr` in `rtl/tandy2k_top.sv` is `{data_m_addr, 1'b0}`, so `sim_main.cpp --log-io` prints odd-byte ports (e.g., `0x02FF`, `0x02FD`) masked to their even word address (`0x02FE`, `0x02FC`). Expose `io_be[1]` (or A0) if exact byte-port logging is needed.
 
 ## 8. Software Compatibility Findings (DeskMate & Windows 1.01)
@@ -99,8 +99,8 @@ Tested in Verilator (`Vtandy2k_sim --headless`, Rev 2 BIOS) using disk images fr
 - [x] **MS-DOS Executive (`WIN`)**: Boots cleanly at `768 KB` RAM in full **640×400 8-color Hi-Res** mode (blue title bar, yellow menu bar, crisp file listing, dithered bright-green icon tray, drives `A/B/C/D C:\WINDOWS`).
 - [x] **`CLOCK.EXE` (`WIN CLOCK`)**: Renders analog clock cleanly at 640×400 8-color; second hand ticks forward live between frame 165 and frame 185 (verifying timer IRQs and live GDI repainting).
 - [x] **`REVERSI.EXE` (`WIN REVERSI`)**: Renders 8-color dithered 3D checkerboard, red/blue pieces, menu bar, cursor, and minimized MS-DOS Executive icon with zero glitches.
-- [x] **Digi-Mouse (`TANMOUSE.DRV`)**: `SETUP.EXE` selects option `2` (`Mouse module for Tandy 1000/1200/2000/3000 Digi-Mouse`) alongside Color Graphics (`2`), linking `TANMOUSE.DRV` into `WIN100.BIN` (`182,448` B); MS-DOS Executive boots cleanly at `768 KB` RAM in full 640×400 8-color mode with zero hangs or glitches (no pointer drawn while idle without injected mouse motion events in headless mode).
+- [x] **Digi-Mouse (`TANMOUSE.DRV`)**: After fixing `0x02FE` bit 6 (`~mouse_btn[2]`) so idle reads `0x70`, `TANMOUSE.DRV` detects the Digi-Mouse (`0x02FE & 0x70 == 0x70`), renders the arrow cursor at center screen in MS-DOS Executive (`768 KB` RAM, 640×400 8-color), and tracks injected `--mouse` motion deltas smoothly down-right via 40 Hz `'A'` polling packets.
 
 ### Open Follow-Ups
-- [ ] Run interactive Digi-Mouse pointer movement / button click testing inside Windows 1.01 and test `T20MONO.DRV` monochrome mode.
+- [ ] Test Windows 1.01 Digi-Mouse button clicks and `T20MONO.DRV` monochrome mode.
 - [ ] Test Windows 1.03 / 1.04 Tandy 2000 builds (not present in `Tandy2K/Tandy2000`) and an unlocked DeskMate 1 (`26-5316`) disk image if sourced.

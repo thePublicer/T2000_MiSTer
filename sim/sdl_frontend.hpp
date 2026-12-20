@@ -35,6 +35,7 @@ struct MousePacket {
     int8_t dy;       // PS/2 convention: up is positive
     bool btn_l;
     bool btn_r;
+    bool btn_m;
 };
 
 // Map SDL_Scancode -> 9-bit {ext, PS/2 Set 2 scancode} matching rtl/tandy2k_kbd.sv
@@ -574,6 +575,9 @@ public:
                     } else if (ev.button.button == SDL_BUTTON_RIGHT) {
                         mouse_btn_r_ = pressed;
                         changed = true;
+                    } else if (ev.button.button == SDL_BUTTON_MIDDLE) {
+                        mouse_btn_m_ = pressed;
+                        changed = true;
                     }
                     if (changed) {
                         mouse_btn_dirty_ = true;
@@ -609,7 +613,7 @@ public:
             mouse_acc_dx_ -= dx;
             mouse_acc_dy_ -= dy;
             mouse_btn_dirty_ = false;
-            mouse_queue_.push_back({static_cast<int8_t>(dx), static_cast<int8_t>(dy), mouse_btn_l_, mouse_btn_r_});
+            mouse_queue_.push_back({static_cast<int8_t>(dx), static_cast<int8_t>(dy), mouse_btn_l_, mouse_btn_r_, mouse_btn_m_});
         }
     }
 
@@ -625,13 +629,13 @@ public:
     }
 
     // Pop next pending mouse packet into MiSTer ps2_mouse[24:0]
-    // Matches rtl/tandy2k_clkmouse.sv: [24]=strobe, [23:16]=dy, [15:8]=dx, [5]=sy, [4]=sx, [1:0]=btn
+    // Matches rtl/tandy2k_clkmouse.sv: [24]=strobe, [23:16]=dy, [15:8]=dx, [5]=sy, [4]=sx, [2:0]=btn (L,R,M)
     bool pop_ps2_mouse(uint32_t &ps2_mouse_reg) {
         if (mouse_queue_.empty()) return false;
         MousePacket pkt = mouse_queue_.front();
         mouse_queue_.pop_front();
         mouse_toggle_ ^= 1U;
-        uint32_t btns = (pkt.btn_l ? 1U : 0U) | (pkt.btn_r ? 2U : 0U);
+        uint32_t btns = (pkt.btn_l ? 1U : 0U) | (pkt.btn_r ? 2U : 0U) | (pkt.btn_m ? 4U : 0U);
         uint32_t dx_u = static_cast<uint8_t>(pkt.dx);
         uint32_t dy_u = static_cast<uint8_t>(pkt.dy);
         uint32_t sx   = (pkt.dx < 0) ? 1U : 0U;
@@ -685,9 +689,10 @@ private:
             imgui_.clear_mouse_input();
         }
 #endif
-        if (!grab && (mouse_btn_l_ || mouse_btn_r_)) {
+        if (!grab && (mouse_btn_l_ || mouse_btn_r_ || mouse_btn_m_)) {
             mouse_btn_l_ = false;
             mouse_btn_r_ = false;
+            mouse_btn_m_ = false;
             mouse_btn_dirty_ = true;
         }
     }
@@ -721,6 +726,7 @@ private:
     int mouse_acc_dy_ = 0;
     bool mouse_btn_l_ = false;
     bool mouse_btn_r_ = false;
+    bool mouse_btn_m_ = false;
     bool mouse_btn_dirty_ = false;
 
     uint32_t last_title_ms_ = 0;

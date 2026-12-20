@@ -605,6 +605,34 @@ bool parse_script_keys(const std::string &spec, std::vector<ScriptKeyEvent> &out
     return true;
 }
 
+struct ScriptMouseEvent {
+    int frame;
+    int8_t dx;    // right-positive
+    int8_t dy;    // down-positive
+    uint8_t btns; // bit0=L, bit1=R, bit2=M
+};
+
+bool parse_script_mouse(const std::string &spec, std::vector<ScriptMouseEvent> &out) {
+    size_t pos = 0;
+    while (pos < spec.size()) {
+        size_t comma = spec.find(',', pos);
+        std::string item = spec.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+        pos = (comma == std::string::npos) ? spec.size() : comma + 1;
+        if (item.empty()) continue;
+        int frame = 0, dx = 0, dy = 0, btns = 0;
+        if (std::sscanf(item.c_str(), "%d:%d:%d:%d", &frame, &dx, &dy, &btns) != 4) {
+            std::cerr << "Error: invalid --mouse entry '" << item << "' (expected <frame>:<dx>:<dy>:<btns>)\n";
+            return false;
+        }
+        dx = std::max(-127, std::min(127, dx));
+        dy = std::max(-127, std::min(127, dy));
+        out.push_back({frame, static_cast<int8_t>(dx), static_cast<int8_t>(dy), static_cast<uint8_t>(btns & 7)});
+    }
+    std::stable_sort(out.begin(), out.end(),
+                     [](const ScriptMouseEvent &a, const ScriptMouseEvent &b) { return a.frame < b.frame; });
+    return true;
+}
+
 bool parse_shot_frames(const std::string &spec, std::vector<int> &out) {
     size_t pos = 0;
     while (pos < spec.size()) {
@@ -664,6 +692,7 @@ void print_usage(const char *prog) {
         << "  --screenshot <out.png>    Save final captured frame as PNG\n"
         << "  --shot-frames <f1,f2,...> Save intermediate frames as <base>_f<N>.png\n"
         << "  --keys <f:tok,...>        Inject timed PS/2 keystrokes (e.g. 30:a,40:enter)\n"
+        << "  --mouse <f:dx:dy:b,...>   Inject timed PS/2 mouse events (b: 1=L, 2=R, 4=M)\n"
         << "  --wav <out.wav>           Record stereo 16-bit PCM audio to WAV\n"
         << "  --trace <out.vcd>         Write VCD waveform trace (requires TRACE=1 build)\n"
         << "  --log-io                  Log all I/O accesses\n"
@@ -712,6 +741,7 @@ int main(int argc, char **argv) {
     std::string wav_path;
     std::string trace_path;
     std::vector<ScriptKeyEvent> script_keys;
+    std::vector<ScriptMouseEvent> script_mouse;
     std::vector<int> shot_frames;
 
     bool log_io = false;
@@ -788,6 +818,8 @@ int main(int argc, char **argv) {
             parse_shot_frames(need_val("--shot-frames"), shot_frames);
         } else if (arg == "--keys") {
             if (!parse_script_keys(need_val("--keys"), script_keys)) return 1;
+        } else if (arg == "--mouse") {
+            if (!parse_script_mouse(need_val("--mouse"), script_mouse)) return 1;
         } else if (arg == "--wav") {
             wav_path = need_val("--wav");
         } else if (arg == "--trace") {
@@ -1038,6 +1070,8 @@ int main(int argc, char **argv) {
     uint32_t ps2_mouse_reg = 0;
     size_t script_key_idx = 0;
     uint64_t last_script_key_cyc = 0;
+    size_t script_mouse_idx = 0;
+    uint64_t last_script_mouse_cyc = 0;
     size_t shot_frame_idx = 0;
     uint64_t cycles = 0;
     bool paused = false;
@@ -1299,11 +1333,6 @@ int main(int argc, char **argv) {
         }
 #endif
 
-        // Sync host RTC once per simulated second
-        if (cycles > 0 && (cycles % CLK_SYS_HZ) == 0) {
-            push_host_rtc();
-        }
-
 #ifdef USE_SDL2
         if (use_gui && (cycles & 0x3FFFULL) == 0) {
             process_ui_and_sdl();
@@ -1340,6 +1369,22 @@ int main(int argc, char **argv) {
                                                 ev.sc);
             dut->ps2_key = ps2_key_reg;
             last_script_key_cyc = cycles;
+        }
+
+        // Inject timed PS/2 mouse events (works in headless and GUI modes)
+        if (script_mouse_idx < script_mouse.size() &&
+            frames >= script_mouse[script_mouse_idx].frame &&
+            (cycles - last_script_mouse_cyc) >= 500000ULL) {
+            const ScriptMouseEvent &ev = script_mouse[script_mouse_idx++];
+            int8_t ps2_dy = static_cast<int8_t>(-ev.dy); // down-positive -> PS/2 up-positive
+            uint32_t toggle = (ps2_mouse_reg ^ (1U << 24)) & (1U << 24);
+            uint32_t dx_u = static_cast<uint8_t>(ev.dx);
+            uint32_t dy_u = static_cast<uint8_t>(ps2_dy);
+            uint32_t sx = (ev.dx < 0) ? 1U : 0U;
+            uint32_t sy = (ps2_dy < 0) ? 1U : 0U;
+            ps2_mouse_reg = toggle | (dy_u << 16) | (dx_u << 8) | (sy << 5) | (sx << 4) | (ev.btns & 7U);
+            dut->ps2_mouse = ps2_mouse_reg;
+            last_script_mouse_cyc = cycles;
         }
 
         tick();

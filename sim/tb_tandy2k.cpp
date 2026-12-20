@@ -89,8 +89,10 @@ static void fdc_recv(std::vector<uint8_t>& b, size_t& p) {
 static std::vector<uint8_t> build_test_bios() {
     std::vector<uint8_t> rom(8192, 0x90); // NOP fill
 
-    // --- Keyboard ISR at 0xFE00:0x0400 (vector 0x48 from cascaded PIC1 IR0) ---
-    size_t isr = 0x0400;
+    // --- Keyboard ISR at 0xFE00:0x0800 (vector 0x48 from cascaded PIC1 IR0) ---
+    size_t isr = 0x0800;
+    emit8(rom, isr, 0x50); // push ax
+    emit8(rom, isr, 0x52); // push dx
     // Read keyboard scancode from PPI Port B (0x0052) in KBDINEN mode
     in_al_imm(rom, isr, 0x52);
     emit8(rom, isr, 0xB4); emit8(rom, isr, 0x00); // mov ah, 0
@@ -106,10 +108,14 @@ static std::vector<uint8_t> build_test_bios() {
     mov_dx_imm(rom, isr, 0xFF22);
     mov_ax_imm(rom, isr, 0x8000);
     out_dx_ax(rom, isr);
+    emit8(rom, isr, 0x5A); // pop dx
+    emit8(rom, isr, 0x58); // pop ax
     iret(rom, isr);
 
-    // --- FDC ISR at 0xFE00:0x0480 (vector 0x74 from cascaded PIC0 IR4) ---
-    size_t fisr = 0x0480;
+    // --- FDC ISR at 0xFE00:0x0880 (vector 0x74 from cascaded PIC0 IR4) ---
+    size_t fisr = 0x0880;
+    emit8(rom, fisr, 0x50); // push ax
+    emit8(rom, fisr, 0x52); // push dx
     mov_ax_imm(rom, fisr, 0x0001);
     mov_mem_ax(rom, fisr, 0x0512);
     // Send Non-Specific EOI (0x20) to PIC0 (0x0060)
@@ -119,6 +125,8 @@ static std::vector<uint8_t> build_test_bios() {
     mov_dx_imm(rom, fisr, 0xFF22);
     mov_ax_imm(rom, fisr, 0x8000);
     out_dx_ax(rom, fisr);
+    emit8(rom, fisr, 0x5A); // pop dx
+    emit8(rom, fisr, 0x58); // pop ax
     iret(rom, fisr);
 
     // --- Main BIOS entry at 0xFE00:0x0000 ---
@@ -187,14 +195,84 @@ static std::vector<uint8_t> build_test_bios() {
     }
     report_checkpoint(rom, pc, 0x0005);
 
-    // Test 5: Clock/Mouse Adapter Read RTC (write 0x02 to 0x02FE, read 'R' from 0x02FC)
+    // Test 5: Clock/Mouse Adapter idle status, Set/Read RTC, and motion packet ('M')
+    // 5a: Read idle status from 0x02FE -> 0x03FA (expect 0x0070)
+    mov_dx_imm(rom, pc, 0x02FE);
+    in_al_dx(rom, pc);
+    emit8(rom, pc, 0xB4); emit8(rom, pc, 0x00); // mov ah, 0
+    mov_dx_imm(rom, pc, 0x03FA);
+    emit8(rom, pc, 0xEF); // out dx, ax
+
+    // 5b: Set RTC (0x01: min=0x30, hr=0x14, day=0x20, mon=0x07)
+    mov_dx_imm(rom, pc, 0x02FC);
+    mov_ax_imm(rom, pc, 0x0001); out_dx_al(rom, pc);
+    mov_ax_imm(rom, pc, 0x0030); out_dx_al(rom, pc); // min
+    mov_ax_imm(rom, pc, 0x0014); out_dx_al(rom, pc); // hr
+    mov_ax_imm(rom, pc, 0x0020); out_dx_al(rom, pc); // day
+    mov_dx_imm(rom, pc, 0x02FE);
+    mov_ax_imm(rom, pc, 0x0007); out_dx_al(rom, pc); // mon (execute)
+
+    // Read RTC (0x02) -> LIFO returns 'R', min, hr, day, mon
     mov_dx_imm(rom, pc, 0x02FE);
     mov_ax_imm(rom, pc, 0x0002);
     out_dx_al(rom, pc);
     mov_dx_imm(rom, pc, 0x02FC);
-    in_al_dx(rom, pc);
+    in_al_dx(rom, pc); // 'R'
     emit8(rom, pc, 0xB4); emit8(rom, pc, 0x00);
-    report_ax(rom, pc); // Expect 0x0052 ('R')
+    report_ax(rom, pc); // Expect 0x0052 ('R') -> val_rtc_hdr
+
+    mov_dx_imm(rom, pc, 0x02FC);
+    in_al_dx(rom, pc); // min (0x30)
+    emit8(rom, pc, 0x88); emit8(rom, pc, 0xC3); // mov bl, al
+    in_al_dx(rom, pc); // hr (0x14)
+    emit8(rom, pc, 0x88); emit8(rom, pc, 0xC4); // mov ah, al
+    emit8(rom, pc, 0x88); emit8(rom, pc, 0xD8); // mov al, bl
+    mov_dx_imm(rom, pc, 0x03FC);
+    emit8(rom, pc, 0xEF); // out dx, ax -> val_rtc_hm (expect 0x1430)
+
+    mov_dx_imm(rom, pc, 0x02FC);
+    in_al_dx(rom, pc); // day (0x20)
+    emit8(rom, pc, 0x88); emit8(rom, pc, 0xC3); // mov bl, al
+    in_al_dx(rom, pc); // mon (0x07)
+    emit8(rom, pc, 0x88); emit8(rom, pc, 0xC4); // mov ah, al
+    emit8(rom, pc, 0x88); emit8(rom, pc, 0xD8); // mov al, bl
+    mov_dx_imm(rom, pc, 0x03FE);
+    emit8(rom, pc, 0xEF); // out dx, ax -> val_rtc_md (expect 0x0720)
+
+    // 5c: Reset adapter, enable motion+button IRQ (0x08, 0x01, 0x01), trigger mouse injection
+    mov_dx_imm(rom, pc, 0x02FF); mov_ax_imm(rom, pc, 0x0000); out_dx_al(rom, pc);
+    mov_dx_imm(rom, pc, 0x02FC); mov_ax_imm(rom, pc, 0x0008); out_dx_al(rom, pc);
+    mov_ax_imm(rom, pc, 0x0001); out_dx_al(rom, pc);
+    mov_dx_imm(rom, pc, 0x02FE); mov_ax_imm(rom, pc, 0x0001); out_dx_al(rom, pc);
+    mov_dx_imm(rom, pc, 0x03E4); mov_ax_imm(rom, pc, 0x0001); out_dx_al(rom, pc); // inject mouse
+
+    // Poll 0x02FE bit 0 until data ready
+    size_t poll_mouse = pc;
+    mov_dx_imm(rom, pc, 0x02FE);
+    in_al_dx(rom, pc);
+    emit8(rom, pc, 0xA8); emit8(rom, pc, 0x01);
+    emit8(rom, pc, 0x74); emit8(rom, pc, static_cast<uint8_t>(poll_mouse - (pc + 1)));
+
+    // Read 5 bytes: 'M', dx_lo, dx_hi, dy_lo, dy_hi
+    mov_dx_imm(rom, pc, 0x02FC);
+    in_al_dx(rom, pc); // 'M'
+    emit8(rom, pc, 0xB4); emit8(rom, pc, 0x00);
+    mov_dx_imm(rom, pc, 0x03E0);
+    emit8(rom, pc, 0xEF); // val_mouse_hdr (expect 0x004D)
+
+    mov_dx_imm(rom, pc, 0x02FC);
+    in_al_dx(rom, pc); // dx_lo
+    emit8(rom, pc, 0x88); emit8(rom, pc, 0xC7); // mov bh, al
+    in_al_dx(rom, pc); // dx_hi (ignored)
+    in_al_dx(rom, pc); // dy_lo
+    emit8(rom, pc, 0x88); emit8(rom, pc, 0xC3); // mov bl, al
+    in_al_dx(rom, pc); // dy_hi (ignored)
+    emit8(rom, pc, 0x89); emit8(rom, pc, 0xD8); // mov ax, bx
+    mov_dx_imm(rom, pc, 0x03E2);
+    emit8(rom, pc, 0xEF); // val_mouse_dxy (expect 0x0A05)
+
+    // Reset Clock/Mouse adapter so PIC1 IR2 is clean for KBD ISR test
+    mov_dx_imm(rom, pc, 0x02FF); mov_ax_imm(rom, pc, 0x0000); out_dx_al(rom, pc);
     report_checkpoint(rom, pc, 0x0006);
 
     // Test 6: Tandy 2000HD WD1010 Read Sector (LBA 0)
@@ -229,8 +307,8 @@ static std::vector<uint8_t> build_test_bios() {
     mov_dx_imm(rom, pc, 0x03F8); out_dx_al(rom, pc);                              // report status byte
 
     // Test 7: Dual-8259A Cascaded Keyboard Interrupt via 80186 PCB INT1
-    // Install IVT[0x48] = 0xFE00:0x0400 at 0x0000:0x0120
-    mov_ax_imm(rom, pc, 0x0400); mov_mem_ax(rom, pc, 0x0120);
+    // Install IVT[0x48] = 0xFE00:0x0800 at 0x0000:0x0120
+    mov_ax_imm(rom, pc, 0x0800); mov_mem_ax(rom, pc, 0x0120);
     mov_ax_imm(rom, pc, 0xFE00); mov_mem_ax(rom, pc, 0x0122);
     // Clear RAM [0x0510]
     mov_ax_imm(rom, pc, 0x0000); mov_mem_ax(rom, pc, 0x0510);
@@ -259,8 +337,8 @@ static std::vector<uint8_t> build_test_bios() {
     report_checkpoint(rom, pc, 0x0009); // KBD test done
 
     // Test 10: 8272A FDC READ DATA via 80186 DMA0 + async FLDTC* + cascaded PIC0 IR4
-    // Install IVT[0x74] = 0xFE00:0x0480 at 0x0000:0x01D0
-    mov_ax_imm(rom, pc, 0x0480); mov_mem_ax(rom, pc, 0x01D0);
+    // Install IVT[0x74] = 0xFE00:0x0880 at 0x0000:0x01D0
+    mov_ax_imm(rom, pc, 0x0880); mov_mem_ax(rom, pc, 0x01D0);
     mov_ax_imm(rom, pc, 0xFE00); mov_mem_ax(rom, pc, 0x01D2);
     mov_ax_imm(rom, pc, 0x0000); mov_mem_ax(rom, pc, 0x0512);
     // Initialize PIC0 (0x0060/0x0062): ICW1=0x13, ICW2=0x70, ICW4=0x01, IMR=0xEF (unmask IR4)
@@ -470,7 +548,12 @@ int main(int argc, char** argv) {
     uint16_t val_ram        = 0;
     uint16_t val_ppi_rev    = 0;
     uint16_t val_hires_st   = 0;
+    uint16_t val_cm_idle    = 0;
     uint16_t val_rtc_hdr    = 0;
+    uint16_t val_rtc_hm     = 0;
+    uint16_t val_rtc_md     = 0;
+    uint16_t val_mouse_hdr  = 0;
+    uint16_t val_mouse_dxy  = 0;
     uint16_t val_hdc_sig    = 0;
     uint16_t val_hdc_mr_sts = 0;
     uint16_t val_kbd_isr    = 0;
@@ -483,6 +566,7 @@ int main(int argc, char** argv) {
     bool     vga_white_pix  = false;
     bool     text_white_pix = false;
     bool     kbd_injected   = false;
+    bool     mouse_injected = false;
     int      sd_serving     = 0; // bitmask 1=fd0, 4=hd2
     int      sd_byte_idx    = 0;
 
@@ -557,6 +641,20 @@ int main(int argc, char** argv) {
                 val_fdc_last = data;
             } else if (port == 0x03F8) {
                 val_hdc_mr_sts = data & 0xFF;
+            } else if (port == 0x03FA) {
+                val_cm_idle = data;
+            } else if (port == 0x03FC) {
+                val_rtc_hm = data;
+            } else if (port == 0x03FE) {
+                val_rtc_md = data;
+            } else if (port == 0x03E0) {
+                val_mouse_hdr = data;
+            } else if (port == 0x03E2) {
+                val_mouse_dxy = data;
+            } else if (port == 0x03E4 && !mouse_injected) {
+                // Inject PS/2 mouse motion: dx=+10, ps2_dy=-5 (Tandy dy=+5), buttons=0
+                dut->ps2_mouse = (1U << 24) | (0xFBU << 16) | (0x0AU << 8) | (1U << 5);
+                mouse_injected = true;
             }
         }
 
@@ -578,7 +676,12 @@ int main(int argc, char** argv) {
     check("8253 PIT speaker PCM toggle",        spkr_hi && spkr_lo,     spkr_hi && spkr_lo, 1);
     check("Hi-Res board status (0x02)",         val_hires_st == 0x0002, val_hires_st, 0x0002);
     check("Hi-Res 3-plane white VGA pixel",     vga_white_pix,          vga_white_pix, 1);
+    check("Clock/Mouse idle status (0x70)",     val_cm_idle == 0x0070,  val_cm_idle,  0x0070);
     check("Clock/Mouse RTC header ('R')",       val_rtc_hdr == 0x0052,  val_rtc_hdr,  0x0052);
+    check("Clock/Mouse RTC HR:MIN (0x1430)",    val_rtc_hm == 0x1430,   val_rtc_hm,   0x1430);
+    check("Clock/Mouse RTC MON:DAY (0x0720)",   val_rtc_md == 0x0720,   val_rtc_md,   0x0720);
+    check("Clock/Mouse motion header ('M')",    val_mouse_hdr == 0x004D, val_mouse_hdr, 0x004D);
+    check("Clock/Mouse motion dx/dy (0x0A05)",  val_mouse_dxy == 0x0A05, val_mouse_dxy, 0x0A05);
     check("WD1010 HDC sector 0 read (0xAA55)",  val_hdc_sig == 0xAA55,  val_hdc_sig,  0xAA55);
     check("WD1010 HDC master reset (0x50)",     val_hdc_mr_sts == 0x0050, val_hdc_mr_sts, 0x0050);
     check("Cascaded PIC1 KBD ISR (0x1E)",       val_kbd_isr == 0x001E,  val_kbd_isr,  0x001E);
@@ -590,7 +693,7 @@ int main(int argc, char** argv) {
 
     delete dut;
     if (fails == 0) {
-        printf("\nALL 15 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 20 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);
