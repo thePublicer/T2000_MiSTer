@@ -104,7 +104,8 @@ module tandy2k_hdc (
         ST_SD_RD    = 3'd1,
         ST_HOST_RD  = 3'd2,
         ST_HOST_WR  = 3'd3,
-        ST_SD_WR    = 3'd4
+        ST_SD_WR    = 3'd4,
+        ST_FMT_WR   = 3'd5
     } hdc_state_t;
 
     hdc_state_t  state;
@@ -114,6 +115,7 @@ module tandy2k_hdc (
     wire [2:0]  sel_head  = reg_sdh[2:0];
     wire [15:0] sel_cyl   = {reg_cylhi, reg_cyllo};
     wire        drv_ready = hdc_en && mounted && (sel_drive == 2'd0);
+    wire        id_valid  = (sel_cyl < max_cyls) && ({1'b0, sel_head} < num_heads);
 
     // Compute LBA = ((cyl * num_heads) + head) * spt + (secnum - 1)
     wire [31:0] cur_lba = (({16'd0, sel_cyl} * {28'd0, num_heads}) + {29'd0, sel_head}) * {26'd0, spt}
@@ -238,18 +240,29 @@ module tandy2k_hdc (
                             sd_wr <= 1'b0;
                         end else if (!sd_wr) begin
                             // SD write complete
-                            if (multi_sec && (reg_seccnt > 8'd1)) begin
+                            if (multi_sec && (reg_seccnt != 8'd1)) begin
                                 reg_seccnt <= reg_seccnt - 8'd1;
-                                reg_secnum <= reg_secnum + 8'd1;
-                                buf_ptr    <= 9'd0;
-                                st_busy    <= 1'b0;
-                                st_drq     <= 1'b1;
-                                state      <= ST_HOST_WR;
-                            end else begin
+                                if (reg_secnum >= {2'b00, spt}) begin
+                                    reg_secnum <= 8'd1;
+                                    if ({1'b0, sel_head} + 4'd1 >= num_heads) begin
+                                        reg_sdh[2:0] <= 3'd0;
+                                        {reg_cylhi, reg_cyllo} <= sel_cyl + 16'd1;
+                                    end else begin
+                                        reg_sdh[2:0] <= sel_head + 3'd1;
+                                    end
+                                end else begin
+                                    reg_secnum <= reg_secnum + 8'd1;
+                                end
+                                buf_ptr <= 9'd0;
                                 st_busy <= 1'b0;
-                                st_drq  <= 1'b0;
-                                intrq   <= 1'b1;
-                                state   <= ST_IDLE;
+                                st_drq  <= 1'b1;
+                                state   <= ST_HOST_WR;
+                            end else begin
+                                reg_seccnt <= 8'd0;
+                                st_busy    <= 1'b0;
+                                st_drq     <= 1'b0;
+                                intrq      <= 1'b1;
+                                state      <= ST_IDLE;
                             end
                         end
                     end
@@ -266,14 +279,25 @@ module tandy2k_hdc (
                                 buf_ptr <= 9'd0;
                                 if (state == ST_HOST_RD) begin
                                     st_drq <= 1'b0;
-                                    if (multi_sec && (reg_seccnt > 8'd1)) begin
+                                    if (multi_sec && (reg_seccnt != 8'd1)) begin
                                         reg_seccnt <= reg_seccnt - 8'd1;
-                                        reg_secnum <= reg_secnum + 8'd1;
-                                        st_busy    <= 1'b1;
-                                        sd_rd      <= 1'b1;
-                                        state      <= ST_SD_RD;
+                                        if (reg_secnum >= {2'b00, spt}) begin
+                                            reg_secnum <= 8'd1;
+                                            if ({1'b0, sel_head} + 4'd1 >= num_heads) begin
+                                                reg_sdh[2:0] <= 3'd0;
+                                                {reg_cylhi, reg_cyllo} <= sel_cyl + 16'd1;
+                                            end else begin
+                                                reg_sdh[2:0] <= sel_head + 3'd1;
+                                            end
+                                        end else begin
+                                            reg_secnum <= reg_secnum + 8'd1;
+                                        end
+                                        st_busy <= 1'b1;
+                                        sd_rd   <= 1'b1;
+                                        state   <= ST_SD_RD;
                                     end else begin
-                                        state <= ST_IDLE;
+                                        reg_seccnt <= 8'd0;
+                                        state      <= ST_IDLE;
                                     end
                                 end
                             end else begin
@@ -300,6 +324,14 @@ module tandy2k_hdc (
                                     st_busy <= 1'b1;
                                     sd_wr   <= 1'b1;
                                     state   <= ST_SD_WR;
+                                end else if (state == ST_FMT_WR) begin
+                                    // Write Format interleave table received
+                                    reg_seccnt <= 8'd0;
+                                    st_drq     <= 1'b0;
+                                    st_busy    <= 1'b0;
+                                    st_sc      <= 1'b1;
+                                    intrq      <= 1'b1;
+                                    state      <= ST_IDLE;
                                 end
                             end else begin
                                 buf_ptr <= buf_ptr + 9'd1;
@@ -318,54 +350,96 @@ module tandy2k_hdc (
                             reg_err <= 8'h00;
                             intrq   <= 1'b0;
 
-                            case (wdata[7:4])
-                                4'h1: begin // Restore
-                                    reg_cyllo <= 8'h00;
-                                    reg_cylhi <= 8'h00;
-                                    st_sc     <= 1'b1;
-                                    intrq     <= 1'b1;
-                                    state     <= ST_IDLE;
-                                end
-                                4'h7: begin // Seek
-                                    st_sc <= 1'b1;
-                                    intrq <= 1'b1;
-                                    state <= ST_IDLE;
-                                end
-                                4'h2: begin // Read Sector
-                                    if (!drv_ready) begin
-                                        st_err  <= 1'b1;
-                                        reg_err <= 8'h10; // ID not found
-                                        intrq   <= 1'b1;
-                                    end else begin
-                                        multi_sec <= wdata[2];
-                                        st_busy   <= 1'b1;
-                                        st_drq    <= 1'b0;
-                                        sd_rd     <= 1'b1;
-                                        state     <= ST_SD_RD;
-                                    end
-                                end
-                                4'h3: begin // Write Sector
-                                    if (!drv_ready || readonly) begin
-                                        st_err  <= 1'b1;
-                                        reg_err <= 8'h04; // Aborted
-                                        intrq   <= 1'b1;
-                                    end else begin
-                                        multi_sec <= wdata[2];
+                            if (!drv_ready) begin
+                                // Selected drive not ready -> Abort (matches MAME wd1010.cpp)
+                                st_busy <= 1'b0;
+                                st_drq  <= 1'b0;
+                                st_err  <= 1'b1;
+                                reg_err <= 8'h04; // Aborted command
+                                intrq   <= 1'b1;
+                                state   <= ST_IDLE;
+                            end else begin
+                                case (wdata[7:4])
+                                    4'h1: begin // Restore
+                                        reg_cyllo <= 8'h00;
+                                        reg_cylhi <= 8'h00;
                                         st_busy   <= 1'b0;
-                                        st_drq    <= 1'b1;
-                                        state     <= ST_HOST_WR;
+                                        st_drq    <= 1'b0;
+                                        st_sc     <= 1'b1;
+                                        intrq     <= 1'b1;
+                                        state     <= ST_IDLE;
                                     end
-                                end
-                                4'h4, 4'h5: begin // Scan ID / Write Format
-                                    intrq <= 1'b1;
-                                    state <= ST_IDLE;
-                                end
-                                default: begin
-                                    st_err  <= 1'b1;
-                                    reg_err <= 8'h04;
-                                    intrq   <= 1'b1;
-                                end
-                            endcase
+                                    4'h7: begin // Seek
+                                        st_busy <= 1'b0;
+                                        st_drq  <= 1'b0;
+                                        st_sc   <= 1'b1;
+                                        intrq   <= 1'b1;
+                                        state   <= ST_IDLE;
+                                    end
+                                    4'h2: begin // Read Sector
+                                        if (!id_valid) begin
+                                            st_err  <= 1'b1;
+                                            reg_err <= 8'h10; // ID not found
+                                            intrq   <= 1'b1;
+                                            state   <= ST_IDLE;
+                                        end else begin
+                                            multi_sec <= wdata[2];
+                                            st_busy   <= 1'b1;
+                                            st_drq    <= 1'b0;
+                                            sd_rd     <= 1'b1;
+                                            state     <= ST_SD_RD;
+                                        end
+                                    end
+                                    4'h3: begin // Write Sector
+                                        if (readonly) begin
+                                            st_err  <= 1'b1;
+                                            reg_err <= 8'h04; // Aborted
+                                            intrq   <= 1'b1;
+                                            state   <= ST_IDLE;
+                                        end else if (!id_valid) begin
+                                            st_err  <= 1'b1;
+                                            reg_err <= 8'h10; // ID not found
+                                            intrq   <= 1'b1;
+                                            state   <= ST_IDLE;
+                                        end else begin
+                                            multi_sec <= wdata[2];
+                                            st_busy   <= 1'b0;
+                                            st_drq    <= 1'b1;
+                                            state     <= ST_HOST_WR;
+                                        end
+                                    end
+                                    4'h4: begin // Scan ID
+                                        st_busy <= 1'b0;
+                                        st_drq  <= 1'b0;
+                                        st_sc   <= 1'b1;
+                                        intrq   <= 1'b1;
+                                        state   <= ST_IDLE;
+                                    end
+                                    4'h5: begin // Write Format (expects 512-byte interleave table)
+                                        if (readonly) begin
+                                            st_err  <= 1'b1;
+                                            reg_err <= 8'h04; // Aborted
+                                            intrq   <= 1'b1;
+                                            state   <= ST_IDLE;
+                                        end else if (!id_valid) begin
+                                            st_err  <= 1'b1;
+                                            reg_err <= 8'h10; // ID not found
+                                            intrq   <= 1'b1;
+                                            state   <= ST_IDLE;
+                                        end else begin
+                                            st_busy <= 1'b0;
+                                            st_drq  <= 1'b1;
+                                            state   <= ST_FMT_WR;
+                                        end
+                                    end
+                                    default: begin
+                                        st_err  <= 1'b1;
+                                        reg_err <= 8'h04;
+                                        intrq   <= 1'b1;
+                                        state   <= ST_IDLE;
+                                    end
+                                endcase
+                            end
                         end
                     endcase
                 end

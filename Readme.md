@@ -72,8 +72,8 @@ fsutil file createnew hd20m.img 21411840
 
 ### Preparing the Blank Image in Tandy 2000 MS-DOS
 
-1. Mount your Tandy 2000 MS-DOS 2.11 boot floppy in Drive A: and the blank `.img`/`.hdv` in Hard Disk C: (on MiSTer OSD under `Mount Hard Disk C:`, or in the simulator via `--fdd0 DOS211.IMD --hdd hd10m.img`).
-2. Boot from Floppy A:, then run Tandy's hard disk utilities (`HSECT` for low-level format if needed, `FDISK` to create a DOS partition, and `FORMAT C: /S` to format and copy system files).
+1. Mount a Tandy 2000 MS-DOS 2.11 system disk containing `HFORMAT.COM` in Drive A: and the blank `.img`/`.hdv` in Hard Disk C: (on MiSTer OSD under `Mount Hard Disk C:`, or in the simulator via `--fdd0 dos211_hd.imd --hdd hd10m.img`).
+2. Boot from Floppy A:, then run Tandy's hard disk utility (`HFORMAT /S /B`, as used by `CONFIGHD.BAT`) to low-level format, partition, and install MS-DOS onto Drive C:. (Note: Tandy 2000 MS-DOS 2.11 uses `HFORMAT` rather than IBM `FDISK`, and a blank unformatted image will return `Bad unit error reading drive C` if accessed before `HFORMAT` initializes it.)
 3. On exit in the Verilator simulator (or on eject in the ImGui Drives window), any writes to a writable raw `.img`/`.hdv` file are automatically flushed back to disk.
 
 ## Simulation & Verification
