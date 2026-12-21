@@ -101,7 +101,7 @@ tr -d '\000' < printer.txt | tr '\r' '\n' > listing.txt
 Requires `verilator` and `g++`. For the interactive SDL2 GUI simulator, install `libsdl2-dev` (and optionally `libpng-dev` and `pkg-config`):
 
 ```bash
-# Run the 95 automated full-system hardware regression tests
+# Run the 104 automated full-system hardware regression tests
 make -C sim test
 
 # Build the interactive SDL2 + Dear ImGui Verilator simulator
@@ -121,7 +121,7 @@ make -C sim sim
 ./sim/build/Vtandy2k_sim --headless --bios boot.rom --fdd0 dos211.img --frames 10 --screenshot out.png
 ```
 
-Notable CLI options: `--bios`, `--rom-lo`/`--rom-hi`, `--fdd0`, `--fdd1`, `--hdd`, `--hdd2`, `--fdd0-ro`, `--fdd1-ro`, `--hdd-ro`, `--hdd2-ro`, `--ram <128..896>`, `--no-hdc`, `--gui`/`--headless`, `--no-imgui`, `--no-audio`, `--scale <N>`, `--monitor <color|green|amber>` (same as `Monitor` under `Audio & Video` in the MiSTer OSD), `--scanlines`, `--cycles <N>`, `--frames <N>`, `--screenshot <out.png>`, `--wav <out.wav>`, `--printer <out.bin>`, `--printer-img <file>`, `--log-io`, `--log-fdc`, `--log-hdc`, `--log-vpac`.
+Notable CLI options: `--bios`, `--rom-lo`/`--rom-hi`, `--fdd0`, `--fdd1`, `--hdd`, `--hdd2`, `--fdd0-ro`, `--fdd1-ro`, `--hdd-ro`, `--hdd2-ro`, `--ram <128..896>`, `--no-hdc`, `--no-hires` (same as `Hi-Res Board` under `Hardware` in the MiSTer OSD; graphics programs need the board), `--gui`/`--headless`, `--no-imgui`, `--no-audio`, `--scale <N>`, `--monitor <color|green|amber>` (same as `Monitor` under `Audio & Video` in the MiSTer OSD), `--scanlines`, `--cycles <N>`, `--frames <N>`, `--screenshot <out.png>`, `--wav <out.wav>`, `--printer <out.bin>`, `--printer-img <file>`, `--log-io`, `--log-fdc`, `--log-hdc`, `--log-vpac`.
 
 ### GUI Hotkeys
 

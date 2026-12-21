@@ -23,6 +23,9 @@ module tandy2k_video (
     // Monitor: 0 (or 3) = color, 1 = green, 2 = amber
     input  logic [1:0]  monitor_sel,
 
+    // 1 = Hi-Res graphics board fitted. Only changes during reset
+    input  logic        hires_board,
+
     // VPAC (0x0100-0x017F low byte) & Address Control (0x0100-0x017F high byte)
     input  logic        vpac_rd,
     input  logic        vpac_wr,
@@ -95,15 +98,16 @@ module tandy2k_video (
     logic [4:0] vram_base;
     logic       clkspd;     // 0 = 22.4 MHz, 1 = 28.0 MHz
     logic       clkcnt;     // 0 = 10 dots/char, 1 = 8 dots/char
-    logic       vidouts;
+    logic       vidouts;    // Monochrome connector source: 1 = main board text, 0 = expansion card
 
     logic [3:0] colpal [0:7];
     logic [1:0] hires_bank; // 0,1,2 = plane 0/1/2; 3 = unmapped
     logic [1:0] hires_en;   // 0x01A0 D5:D4. bit 1 (D5) = 1:graphics / 0:9007 text as palette source,
                             // bit 0 (D4) = graphics on/off (off forces plane data to 0 -> palette 08h)
 
-    // Hi-Res status: bit 0=0 (board installed), bit 1=1 (3 planes)
-    assign hires_status_rdata = 8'h02;
+    // Hi-Res status: bit 0=0 (board installed), bit 1=1 (3 planes). Nothing drives the bus without a
+    // board, and the boot ROM and MS-DOS take FFh to mean that
+    assign hires_status_rdata = hires_board ? 8'h02 : 8'hFF;
 
     // IRGB -> 8-bit RGB conversion (matches MAME tandy2k_state::IRGB, except color 8)
     // Technical Reference 9.3.3: 1000b (intensity only) is black on the CM-1, which shows 15 colors
@@ -426,7 +430,7 @@ module tandy2k_video (
 
     /* verilator lint_off UNUSEDSIGNAL */
     logic unused_signals;
-    assign unused_signals = char_ram_rd | vidouts;
+    assign unused_signals = char_ram_rd;
     /* verilator lint_on UNUSEDSIGNAL */
 
     always_ff @(posedge clk or posedge reset) begin
@@ -494,7 +498,7 @@ module tandy2k_video (
                 colpal[colpal_addr] <= colpal_wdata[3:0];
             end
 
-            if (hires_plane_wr) begin
+            if (hires_plane_wr && hires_board) begin
                 case (hires_plane_wdata[2:0])
                     3'b001:  hires_bank <= 2'd0;
                     3'b010:  hires_bank <= 2'd1;
@@ -582,7 +586,7 @@ module tandy2k_video (
                 end
 
                 // Compute current pixel color
-                if (!active || (!hires_en[1] && !vpac_started)) begin
+                if (!active || (!hires_en[1] && !vpac_started) || (!hires_board && !vidouts)) begin
                     vga_r <= 8'h00;
                     vga_g <= 8'h00;
                     vga_b <= 8'h00;
@@ -651,8 +655,11 @@ module tandy2k_video (
                     fg = fg ^ revid ^ curs_blk;
 
                     // Matches MAME vac_draw_character: pen[4 | (int << 1) | fg]
+                    // The palette is on the Hi-Res board. Without it, text goes straight to the
+                    // monochrome connector in half or full intensity
                     pal_idx = {1'b1, intens, fg};
-                    rgb     = monitor_rgb24(colpal[pal_idx], monitor_sel);
+                    rgb     = monitor_rgb24(hires_board ? colpal[pal_idx] : {fg && intens, {3{fg}}},
+                                            monitor_sel);
                     vga_r  <= rgb[23:16];
                     vga_g  <= rgb[15:8];
                     vga_b  <= rgb[7:0];

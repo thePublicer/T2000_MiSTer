@@ -58,6 +58,8 @@ struct UiState {
     bool ram_kb_changed = false;
     bool hdc_en = true;
     bool hdc_en_changed = false;
+    bool hires_board = true;
+    bool hires_board_changed = false;
     std::string floppy_path[2];
     size_t floppy_size[2] = {0, 0};
     bool floppy_ro[2] = {false, false};
@@ -284,6 +286,9 @@ private:
                 if (ImGui::MenuItem("Tandy 2000HD (WD1010 HDC)", nullptr, &ui.hdc_en)) {
                     ui.hdc_en_changed = true;
                 }
+                if (ImGui::MenuItem("Hi-Res Graphics Board (resets)", nullptr, &ui.hires_board)) {
+                    ui.hires_board_changed = true;
+                }
                 ImGui::Separator();
                 if (ImGui::MenuItem("Save Screenshot (PNG)", "Ctrl+Shift+S")) {
                     ui.req_screenshot = true;
@@ -484,7 +489,7 @@ private:
             ImGui::BulletText("BIOS ROM   : %s", ui.bios_path.empty() ? "<none>" : basename_cstr(ui.bios_path));
             ImGui::BulletText("System RAM : %d KB", ui.ram_kb);
             ImGui::BulletText("HDC (C: D:): %s", ui.hdc_en ? "Enabled (WD1010)" : "Disabled");
-            ImGui::BulletText("Video      : CRT9007 VPAC + 3-plane Hi-Res");
+            ImGui::BulletText("Video      : CRT9007 VPAC%s", ui.hires_board ? " + 3-plane Hi-Res" : "");
 
             ImGui::Separator();
             ImGui::Text("Last I/O Port: 0x%04X  Data: 0x%04X", ui.last_io_addr, ui.last_io_data);

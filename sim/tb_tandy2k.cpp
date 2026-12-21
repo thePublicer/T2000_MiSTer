@@ -26,6 +26,7 @@
 //   20. Bus observation ports: odd byte ports, read data, and DMA I/O cycles
 //   21. Printer output file: appending after used sectors, idle save, full sectors, paper out, new file
 //   22. Monitor setting: all 16 IRGB colors in color, green and amber
+//   23. Hi-Res board removed or installed: status, memory, text without a palette, change only at reset
 //
 //  The ROM reports through debug ports 0x034C-0x037E (unused PCS6* range, so they never time out)
 //============================================================================
@@ -67,6 +68,14 @@ static void cli       (std::vector<uint8_t>& b, size_t& p) { emit8(b, p, 0xFA); 
 static void sti       (std::vector<uint8_t>& b, size_t& p) { emit8(b, p, 0xFB); }
 static void hlt       (std::vector<uint8_t>& b, size_t& p) { emit8(b, p, 0xF4); }
 static void iret      (std::vector<uint8_t>& b, size_t& p) { emit8(b, p, 0xCF); }
+static void emit_wait_vretrace(std::vector<uint8_t>& b, size_t& p, bool level) { // Poll CRT9007 status (0x0174) bit 6
+    size_t poll = p;
+    mov_dx_imm(b, p, 0x0174);
+    in_al_dx(b, p);
+    emit8(b, p, 0xA8); emit8(b, p, 0x40);           // test al, 0x40
+    emit8(b, p, level ? 0x74 : 0x75);               // jz / jnz poll
+    emit8(b, p, static_cast<uint8_t>(poll - (p + 1)));
+}
 static void mov_mem_ax(std::vector<uint8_t>& b, size_t& p, uint16_t addr) { emit8(b, p, 0xA3); emit16(b, p, addr); }
 static void mov_ax_mem(std::vector<uint8_t>& b, size_t& p, uint16_t addr) { emit8(b, p, 0xA1); emit16(b, p, addr); }
 
@@ -785,14 +794,7 @@ static std::vector<uint8_t> build_test_bios() {
 
     // Test 12: Hi-Res graphics on/off (0x01A0 D4). With D5=1, D4=0 the planes (still holding the white
     // word from Test 4) must not be displayed; every pixel shows palette entry 08h (port 0x0190/0x0180).
-    auto wait_vretrace = [&](bool level) { // Poll CRT9007 status (0x0174) bit 6
-        size_t poll = pc;
-        mov_dx_imm(rom, pc, 0x0174);
-        in_al_dx(rom, pc);
-        emit8(rom, pc, 0xA8); emit8(rom, pc, 0x40); // test al, 0x40
-        emit8(rom, pc, level ? 0x74 : 0x75);        // jz / jnz poll
-        emit8(rom, pc, static_cast<uint8_t>(poll - (pc + 1)));
-    };
+    auto wait_vretrace = [&](bool level) { emit_wait_vretrace(rom, pc, level); };
     wait_vretrace(true); wait_vretrace(false); wait_vretrace(true); // Text frame scanned out for Test 11
     mov_dx_imm(rom, pc, 0x0190); mov_ax_imm(rom, pc, 0x000C); out_dx_al(rom, pc); // Bright red
     mov_dx_imm(rom, pc, 0x01A0); mov_ax_imm(rom, pc, 0x0020); out_dx_al(rom, pc);
@@ -891,6 +893,57 @@ static std::vector<uint8_t> build_test_bios() {
     return rom;
 }
 
+// Test 23: a second, short ROM, run without and then with the Hi-Res graphics board. It reports the board
+// status (0x0372), the time and data of a read at E0000h (0x0368, 0x036A), then shows three frames,
+// each starting with a checkpoint: Hi-Res mode selected, text mode, and VIDOUTS = 0.
+static std::vector<uint8_t> build_board_bios() {
+    std::vector<uint8_t> rom(8192, 0xFF);
+    size_t pc = 0;
+    auto out8 = [&](uint16_t port, uint8_t v) {
+        mov_dx_imm(rom, pc, port); mov_ax_imm(rom, pc, v); out_dx_al(rom, pc);
+    };
+    auto next_frame = [&]() { emit_wait_vretrace(rom, pc, false); emit_wait_vretrace(rom, pc, true); };
+    cli(rom, pc);
+    emit8(rom, pc, 0xFC);                           // cld
+    mov_dx_imm(rom, pc, 0x0180); in_al_dx(rom, pc);
+    emit8(rom, pc, 0xB4); emit8(rom, pc, 0x00);     // mov ah, 0
+    mov_dx_imm(rom, pc, 0x0372); out_dx_ax(rom, pc);
+    mov_ax_imm(rom, pc, 0xE000); mov_es_ax(rom, pc);
+    out8(0x01A0, 0x01);                             // Plane 0
+    mov_ax_imm(rom, pc, 0xA55A);
+    emit8(rom, pc, 0x26); mov_mem_ax(rom, pc, 0x0000); // mov es:[0], ax
+    mov_dx_imm(rom, pc, 0x0368); out_dx_ax(rom, pc);
+    emit8(rom, pc, 0x26); mov_ax_mem(rom, pc, 0x0000); // mov ax, es:[0]
+    mov_dx_imm(rom, pc, 0x036A); out_dx_ax(rom, pc);
+    // Text page at 18000h + 6C00h, as in Test 11, with a palette that no monochrome screen would match
+    out8(0x012C, 0x00); out8(0x0101, 0xC3); out8(0x0118, 0x00); out8(0x011A, 0x36);
+    out8(0x0130, 0x05); out8(0x0132, 0x12); out8(0x012A, 0x00);
+    out8(0x0188, 0x01); out8(0x018A, 0x0C); out8(0x018C, 0x02); out8(0x018E, 0x0E);
+    mov_ax_imm(rom, pc, 0xF800); mov_es_ax(rom, pc);
+    mov_cx_imm(rom, pc, 16);
+    emit8(rom, pc, 0x31); emit8(rom, pc, 0xFF);     // xor di, di
+    mov_ax_imm(rom, pc, 0x00FF);
+    emit8(rom, pc, 0xF3); emit8(rom, pc, 0xAB);     // rep stosw (char 0x00 solid)
+    mov_ax_imm(rom, pc, 0x1EC0); mov_es_ax(rom, pc);
+    emit8(rom, pc, 0x31); emit8(rom, pc, 0xFF);     // xor di, di
+    for (uint8_t attr : {0x08, 0x48, 0x88, 0xC8}) { // Half, full, and both in reverse video
+        mov_ax_imm(rom, pc, static_cast<uint16_t>(attr << 8));
+        emit8(rom, pc, 0xAB);                       // stosw
+    }
+    out8(0x01A0, 0x30);
+    next_frame();
+    report_checkpoint(rom, pc, 1); next_frame();
+    out8(0x01A0, 0x00);
+    report_checkpoint(rom, pc, 2); next_frame();
+    out8(0x0101, 0x43);
+    report_checkpoint(rom, pc, 3); next_frame();
+    report_checkpoint(rom, pc, 4);
+    hlt(rom, pc);
+    size_t rv = 0x1FF0;
+    emit8(rom, rv, 0xEA); emit16(rom, rv, 0x0000); emit16(rom, rv, 0xFE00);
+    return rom;
+}
+
 int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
     Vtandy2k_top* dut = new Vtandy2k_top;
@@ -914,6 +967,7 @@ int main(int argc, char** argv) {
     dut->rtc[0] = 0; dut->rtc[1] = 0; dut->rtc[2] = 0;
     dut->ram_size_sel   = 0;
     dut->hdc_en         = 1;
+    dut->hires_board    = 1;
     dut->speaker_mute   = 0;
     dut->monitor_sel    = 0;
     dut->ext_ram_rdata  = 0;
@@ -935,18 +989,20 @@ int main(int argc, char** argv) {
     dut->reset = 0;
 
     // 1. Download 8 KB test BIOS via ioctl index 0
-    std::vector<uint8_t> bios = build_test_bios();
-    dut->ioctl_download = 1;
-    dut->ioctl_index    = 0;
-    for (size_t i = 0; i < bios.size(); i++) {
-        dut->ioctl_addr = i;
-        dut->ioctl_dout = bios[i];
-        dut->ioctl_wr   = 1;
-        tick();
-        dut->ioctl_wr   = 0;
-        tick();
-    }
-    dut->ioctl_download = 0;
+    auto download = [&](const std::vector<uint8_t>& bios) {
+        dut->ioctl_download = 1;
+        dut->ioctl_index    = 0;
+        for (size_t i = 0; i < bios.size(); i++) {
+            dut->ioctl_addr = i;
+            dut->ioctl_dout = bios[i];
+            dut->ioctl_wr   = 1;
+            tick();
+            dut->ioctl_wr   = 0;
+            tick();
+        }
+        dut->ioctl_download = 0;
+    };
+    download(build_test_bios());
 
     // 2. Mount a 10 MB virtual hard disk on drive 2 (for Tandy 2000HD test)
     dut->img_size    = 10485760ULL;
@@ -1562,9 +1618,62 @@ int main(int argc, char** argv) {
         check(mon_names[sel], good == 16, good, 16);
     }
 
+    // Test 23: Hi-Res board removed (pass 0) and installed (pass 1)
+    for (int board = 0; board < 2; board++) {
+        const uint32_t MIXED = 0xFFFFFFFF;
+        uint32_t color[5][4] = {};
+        uint32_t status = 0xDEAD, data = 0xDEAD;
+        int cp = 0, start = 0, wait = 0, x = 0, y = 0;
+        dut->monitor_sel = 0;
+        dut->hires_board = board;
+        download(build_board_bios());
+        for (int cyc = 0; cyc < 8000000 && cp < 4; cyc++) {
+            tick();
+            if (dut->ce_pix && dut->vga_de) {
+                if (y < 16 && x < 32) {
+                    const uint32_t rgb = (dut->vga_r << 16) | (dut->vga_g << 8) | dut->vga_b;
+                    uint32_t& c = color[cp][x / 8];
+                    if (x % 8 == 0 && y == 0) c = rgb;
+                    else if (c != rgb) c = MIXED;
+                }
+                x++;
+            } else if (dut->ce_pix && x) {
+                x = 0;
+                y++;
+            }
+            if (!dut->dbg_io_wr) continue;
+            switch (dut->dbg_bus_addr & 0xFFFF) {
+                case 0x0370: cp = dut->dbg_bus_data & 7; x = y = 0; break;
+                case 0x0372: status = dut->dbg_bus_data; break;
+                case 0x0368: start = cyc; break;
+                case 0x036A: wait = cyc - start; data = dut->dbg_bus_data; break;
+                default: break;
+            }
+            if (cp == 1) dut->hires_board = !board; // Must have no effect until the next reset
+        }
+        const std::string who = board ? "Hi-Res board in: " : "Hi-Res board out: ";
+        auto cells = [&](const char* name, int f, std::vector<uint32_t> want) {
+            int good = 0;
+            for (int i = 0; i < 4; i++) good += (color[f][i] == want[i]);
+            check((who + name).c_str(), cp == 4 && good == 4, good, 4);
+            if (good != 4) printf("    %06X %06X %06X %06X\n", color[f][0], color[f][1], color[f][2], color[f][3]);
+        };
+        check((who + "status").c_str(), status == (board ? 0x02u : 0xFFu), status, board ? 0x02 : 0xFF);
+        check((who + "E0000h memory").c_str(),
+              data == (board ? 0xA55Au : 0xFFFFu) && (wait > 5000) == !board, data, board ? 0xA55A : 0xFFFF);
+        if (board) {
+            cells("palette text",       2, {0xFF5555, 0xFFFF55, 0x0000AA, 0x00AA00});
+            cells("VIDOUTS no effect",  3, {0xFF5555, 0xFFFF55, 0x0000AA, 0x00AA00});
+        } else {
+            cells("01A0h ignored",      1, {0xAAAAAA, 0xFFFFFF, 0, 0});
+            cells("half/full text",     2, {0xAAAAAA, 0xFFFFFF, 0, 0});
+            cells("VIDOUTS=0 is blank", 3, {0, 0, 0, 0});
+        }
+    }
+
     delete dut;
     if (fails == 0) {
-        printf("\nALL 95 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 104 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);

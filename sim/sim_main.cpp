@@ -12,6 +12,7 @@
 //    --hdd2 <file> / --hdd2-ro  Second hard disk, D:
 //    --ram <128..896>          System RAM size in KB (default: 768)
 //    --no-hdc                  Disable Tandy 2000HD WD1010 HDC
+//    --no-hires                Remove the Hi-Res graphics board
 //    --gui / --headless        Enable SDL2 GUI (default if built with SDL2)
 //    --no-imgui                Disable Dear ImGui overlay in GUI mode
 //    --no-audio                Disable SDL2 audio output
@@ -730,7 +731,8 @@ void print_usage(const char *prog) {
         << "  --hdd2 <file>             Mount second Hard Disk D: (10 MB / 20 MB raw)\n"
         << "  --hdd2-ro                 Mount Hard Disk D: read-only\n"
         << "  --ram <KB>                RAM size: 128,256,384,512,640,768,896 (default: 768)\n"
-        << "  --no-hdc                  Disable Tandy 2000HD WD1010 HDC\n\n"
+        << "  --no-hdc                  Disable Tandy 2000HD WD1010 HDC\n"
+        << "  --no-hires                Remove the Hi-Res graphics board\n\n"
         << "Display & Audio:\n"
         << "  --gui                     Run with SDL2 GUI (default when compiled with SDL2)\n"
         << "  --headless                Run without SDL2 window or audio\n"
@@ -776,6 +778,7 @@ int main(int argc, char **argv) {
 
     int ram_kb = 768;
     bool hdc_en = true;
+    bool hires_board = true;
 
 #ifdef USE_SDL2
     bool use_gui = true;
@@ -852,6 +855,8 @@ int main(int argc, char **argv) {
             ram_kb = std::atoi(need_val("--ram").c_str());
         } else if (arg == "--no-hdc") {
             hdc_en = false;
+        } else if (arg == "--no-hires") {
+            hires_board = false;
         } else if (arg == "--gui") {
             use_gui = true;
         } else if (arg == "--headless") {
@@ -1024,6 +1029,7 @@ int main(int argc, char **argv) {
     dut->rtc[2]         = 0;
     dut->ram_size_sel   = ram_kb_to_sel(ram_kb);
     dut->hdc_en         = hdc_en ? 1 : 0;
+    dut->hires_board    = hires_board ? 1 : 0;
     dut->speaker_mute   = 0;
     dut->monitor_sel    = monitor_mode;
     dut->ext_ram_rdata  = 0;
@@ -1113,6 +1119,7 @@ int main(int argc, char **argv) {
     ui.bios_path = bios_label;
     ui.ram_kb = ram_kb;
     ui.hdc_en = hdc_en;
+    ui.hires_board = hires_board;
     ui.monitor_mode = monitor_mode;
     ui.aspect_4_3 = aspect_4_3;
     ui.scanlines = scanlines;
@@ -1137,6 +1144,7 @@ int main(int argc, char **argv) {
 
     std::cout << "BIOS: " << bios_label << " (" << bios_rom.size() << " bytes)\n";
     std::cout << "RAM: " << ram_kb << " KB | HDC: " << (hdc_en ? "Enabled" : "Disabled")
+              << (hires_board ? "" : " | Hi-Res board: Removed")
               << " | Mode: " << (use_gui ? "SDL2 GUI" : "Headless") << "\n";
 
     // Framebuffer capture (max 800x400 RGB24)
@@ -1366,6 +1374,13 @@ int main(int argc, char **argv) {
             hdc_en = ui.hdc_en;
             dut->hdc_en = hdc_en ? 1 : 0;
             toast_msg = hdc_en ? "WD1010 HDC enabled." : "WD1010 HDC disabled.";
+        }
+        if (ui.hires_board_changed) {
+            ui.hires_board_changed = false;
+            hires_board = ui.hires_board;
+            dut->hires_board = hires_board ? 1 : 0;
+            load_bios_and_reset();
+            toast_msg = hires_board ? "Hi-Res board installed (reset)." : "Hi-Res board removed (reset).";
         }
         if (ui.req_reset) {
             ui.req_reset = false;

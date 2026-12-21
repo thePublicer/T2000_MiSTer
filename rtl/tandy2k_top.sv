@@ -52,6 +52,7 @@ module tandy2k_top #(
     /* verilator lint_on UNUSEDSIGNAL */
     input  logic [2:0]  ram_size_sel,           // 0=128K,1=256K,2=384K,3=512K,4=640K,5=768K,6=896K
     input  logic        hdc_en,                 // 1 = Tandy 2000HD enabled
+    input  logic        hires_board,            // 1 = Hi-Res graphics board fitted (sampled during reset)
     input  logic        speaker_mute,
     input  logic [1:0]  monitor_sel,            // 0=Color, 1=Green, 2=Amber
 
@@ -138,6 +139,12 @@ module tandy2k_top #(
     // Hold CPU in reset while BIOS ROM is downloading
     wire rom_downloading = ioctl_download && (ioctl_index == 8'd0);
     wire cpu_reset       = reset || rom_downloading;
+
+    // The boot ROM looks for the graphics board and sets its palette only at startup, so the board
+    // cannot come or go while the machine is running
+    logic hires_present;
+    always_ff @(posedge clk_sys)
+        if (cpu_reset) hires_present <= hires_board;
 
     // =========================================================================
     // Clocks
@@ -815,6 +822,7 @@ module tandy2k_top #(
         .addr_ctrl_wdata    (io_wdata[15:8]),
         .vpac_rdata         (vpac_rdata),
         .monitor_sel        (monitor_sel),
+        .hires_board        (hires_present),
         .colpal_wr          (io_wr_s && sel_colpal),
         .colpal_addr        (io_waddr[3:1]),
         .colpal_wdata       (io_wdata[7:0]),
@@ -1004,7 +1012,7 @@ module tandy2k_top #(
     // =========================================================================
     // Memory Address Decoding
     //   0x00000 - (ram_limit-1) : System RAM (128K..896K)
-    //   0xE0000 - 0xE7FFF       : Hi-Res VRAM 32 KB bank
+    //   0xE0000 - 0xE7FFF       : Hi-Res VRAM 32 KB bank (with the graphics board)
     //   0xF8000 - 0xFBFFF       : 4 KB Character Generator RAM (low byte)
     //   0xFC000 - 0xFFFFF       : 8 KB BIOS ROM (mirrored 0xFC000 & 0xFE000)
     //   Anything else           : no response -> bus timeout, reads 0xFFFF
@@ -1032,7 +1040,7 @@ module tandy2k_top #(
 
     wire [19:0] mem_byte_addr = {mem_addr, 1'b0};
     wire sel_sys_ram  = (mem_byte_addr < ram_limit);
-    wire sel_hires    = (mem_byte_addr >= 20'hE0000) && (mem_byte_addr < 20'hE8000);
+    wire sel_hires    = hires_present && (mem_byte_addr >= 20'hE0000) && (mem_byte_addr < 20'hE8000);
     wire sel_char_ram = (mem_byte_addr >= 20'hF8000) && (mem_byte_addr < 20'hFC000);
     wire sel_bios_rom = (mem_byte_addr >= 20'hFC000);
 

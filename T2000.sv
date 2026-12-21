@@ -52,6 +52,7 @@ localparam CONF_STR = {
 	"P1,Hardware;",
 	"P1O[14:12],RAM Size,768 KB,128 KB,256 KB,384 KB,512 KB,640 KB,896 KB;",
 	"P1O[15],Hard Disk (2000HD),Enabled,Disabled;",
+	"P1O[19],Hi-Res Board (at reset),Installed,Removed;",
 	"P2,Audio & Video;",
 	"P2O[122:121],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
 	"P2O[6:4],Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
@@ -230,6 +231,7 @@ tandy2k_top #(.USE_EXT_RAM(1'b1)) tandy2k
 	.rtc              (rtc),
 	.ram_size_sel     (ram_size_sel),
 	.hdc_en           (~status[15]),
+	.hires_board      (~status[19]),
 	.speaker_mute     (status[16]),
 	.monitor_sel      (status[18:17]),
 
