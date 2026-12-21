@@ -20,6 +20,7 @@
 //
 //   15. Boot ROM 02.00.00 display-page table: 896 KB entry added only when 896 KB is selected
 //   16. CRT9021 wide and thin graphics modes and backfill dots, with 8 and 10 dots per character
+//   17. Floppy motor-on status (ST3 bit 3): off at start, on after a read, off HUT + 3 s later
 //
 //  The ROM reports through debug ports 0x0358-0x037E (unused PCS6* range, so they never time out)
 //============================================================================
@@ -115,8 +116,8 @@ static std::vector<uint16_t> shape_cells() {
 static std::vector<uint8_t> build_test_bios() {
     std::vector<uint8_t> rom(8192, 0x90); // NOP fill
 
-    // --- Keyboard ISR at 0xFE00:0x0800 (vector 0x48 from cascaded PIC1 IR0) ---
-    size_t isr = 0x0800;
+    // --- Keyboard ISR at 0xFE00:0x1E00 (vector 0x48 from cascaded PIC1 IR0) ---
+    size_t isr = 0x1E00;
     emit8(rom, isr, 0x50); // push ax
     emit8(rom, isr, 0x52); // push dx
     // Read keyboard scancode from PPI Port B (0x0052) in KBDINEN mode
@@ -138,8 +139,8 @@ static std::vector<uint8_t> build_test_bios() {
     emit8(rom, isr, 0x58); // pop ax
     iret(rom, isr);
 
-    // --- FDC ISR at 0xFE00:0x0880 (vector 0x74 from cascaded PIC0 IR4) ---
-    size_t fisr = 0x0880;
+    // --- FDC ISR at 0xFE00:0x1E80 (vector 0x74 from cascaded PIC0 IR4) ---
+    size_t fisr = 0x1E80;
     emit8(rom, fisr, 0x50); // push ax
     emit8(rom, fisr, 0x52); // push dx
     mov_ax_imm(rom, fisr, 0x0001);
@@ -155,9 +156,9 @@ static std::vector<uint8_t> build_test_bios() {
     emit8(rom, fisr, 0x58); // pop ax
     iret(rom, fisr);
 
-    // --- Bus timeout ISR at 0xFE00:0x08C0 (vector 0x77, PIC0 default IR7): counts in [0x0514] ---
+    // --- Bus timeout ISR at 0xFE00:0x1EC0 (vector 0x77, PIC0 default IR7): counts in [0x0514] ---
     // Adds PIC0's in-service register too, which a default IR7 leaves at 0
-    size_t tisr = 0x08C0;
+    size_t tisr = 0x1EC0;
     emit8(rom, tisr, 0x50); // push ax
     emit8(rom, tisr, 0x52); // push dx
     mov_ax_imm(rom, tisr, 0x000B);
@@ -382,8 +383,8 @@ static std::vector<uint8_t> build_test_bios() {
     mov_dx_imm(rom, pc, 0x0378); out_dx_al(rom, pc);                              // report status byte
 
     // Test 7: Dual-8259A Cascaded Keyboard Interrupt via 80186 PCB INT1
-    // Install IVT[0x48] = 0xFE00:0x0800 at 0x0000:0x0120
-    mov_ax_imm(rom, pc, 0x0800); mov_mem_ax(rom, pc, 0x0120);
+    // Install IVT[0x48] = 0xFE00:0x1E00 at 0x0000:0x0120
+    mov_ax_imm(rom, pc, 0x1E00); mov_mem_ax(rom, pc, 0x0120);
     mov_ax_imm(rom, pc, 0xFE00); mov_mem_ax(rom, pc, 0x0122);
     // Clear RAM [0x0510]
     mov_ax_imm(rom, pc, 0x0000); mov_mem_ax(rom, pc, 0x0510);
@@ -412,8 +413,8 @@ static std::vector<uint8_t> build_test_bios() {
     report_checkpoint(rom, pc, 0x0009); // KBD test done
 
     // Test 10: 8272A FDC READ DATA via 80186 DMA0 + async FLDTC* + cascaded PIC0 IR4
-    // Install IVT[0x74] = 0xFE00:0x0880 at 0x0000:0x01D0
-    mov_ax_imm(rom, pc, 0x0880); mov_mem_ax(rom, pc, 0x01D0);
+    // Install IVT[0x74] = 0xFE00:0x1E80 at 0x0000:0x01D0
+    mov_ax_imm(rom, pc, 0x1E80); mov_mem_ax(rom, pc, 0x01D0);
     mov_ax_imm(rom, pc, 0xFE00); mov_mem_ax(rom, pc, 0x01D2);
     mov_ax_imm(rom, pc, 0x0000); mov_mem_ax(rom, pc, 0x0512);
     // Initialize PIC0 (0x0060/0x0062): ICW1=0x13, ICW2=0x70, ICW4=0x01, IMR=0xEF (unmask IR4)
@@ -435,6 +436,14 @@ static std::vector<uint8_t> build_test_bios() {
     // DMA mux (0x0002) = 0x01 (enable ch0 -> DRQ0)
     mov_ax_imm(rom, pc, 0x0001);
     out_imm_al(rom, pc, 0x02);
+    // SENSE DRIVE STATUS -> port 0x035C
+    auto report_st3 = [&](uint8_t drive) {
+        fdc_send(rom, pc, 0x04);
+        fdc_send(rom, pc, drive);
+        fdc_recv(rom, pc);
+        mov_dx_imm(rom, pc, 0x035C); out_dx_al(rom, pc);
+    };
+    report_st3(0); // Motor not started yet
     // Issue FDC SPECIFY (0x03, 0xE0, 0x8C) (DMA mode)
     fdc_send(rom, pc, 0x03);
     fdc_send(rom, pc, 0xE0);
@@ -485,8 +494,44 @@ static std::vector<uint8_t> build_test_bios() {
     mov_dx_imm(rom, pc, 0x0376);
     out_dx_ax(rom, pc); // Expect 0x0077
 
+    // Floppy motor: still on after the read. Then for three Head Unload Times, READ ID and time how long
+    // the motor-on status lasts (port 0x035E marks start and end)
+    report_st3(0);
+    report_st3(1); // No disk in drive 1, but both drives share the motor line
+    for (uint8_t hut : {1, 15, 0}) {
+        fdc_send(rom, pc, 0x03); fdc_send(rom, pc, 0xE0 | hut); fdc_send(rom, pc, 0x8C);
+        fdc_send(rom, pc, 0x4A); fdc_send(rom, pc, 0x00);
+        fdc_recv(rom, pc);
+        mov_dx_imm(rom, pc, 0x035E); out_dx_al(rom, pc);
+        for (int i = 0; i < 6; i++) fdc_recv(rom, pc);
+        size_t motor_poll = pc;
+        fdc_send(rom, pc, 0x04); fdc_send(rom, pc, 0x00);
+        fdc_recv(rom, pc);
+        emit8(rom, pc, 0xA8); emit8(rom, pc, 0x08);           // test al, 0x08
+        emit8(rom, pc, 0x75); emit8(rom, pc, static_cast<uint8_t>(motor_poll - (pc + 1))); // jnz motor_poll
+        mov_dx_imm(rom, pc, 0x035E); out_dx_al(rom, pc);
+    }
+
+    // Motor one-shot during an FDC reset (port 0x0000 bit 5 = 0): READ ID, hold reset past 3 s, check status
+    fdc_send(rom, pc, 0x4A); fdc_send(rom, pc, 0x00);
+    for (int i = 0; i < 7; i++) fdc_recv(rom, pc);
+    mov_ax_imm(rom, pc, 0x0000); mov_mem_ax(rom, pc, 0x0512);
+    mov_ax_imm(rom, pc, 0x000D); out_imm_al(rom, pc, 0x00);   // FDCRESET* low
+    mov_cx_imm(rom, pc, 20000);
+    emit8(rom, pc, 0xE2); emit8(rom, pc, 0xFE);               // loop $
+    mov_ax_imm(rom, pc, 0x002D); out_imm_al(rom, pc, 0x00);
+    size_t wait_reset_irq = pc;                               // Answer the FDC's four reset interrupts
+    mov_ax_mem(rom, pc, 0x0512);
+    emit8(rom, pc, 0x85); emit8(rom, pc, 0xC0);               // test ax, ax
+    emit8(rom, pc, 0x74); emit8(rom, pc, static_cast<uint8_t>(wait_reset_irq - (pc + 1))); // jz wait_reset_irq
+    for (int i = 0; i < 4; i++) {
+        fdc_send(rom, pc, 0x08);
+        fdc_recv(rom, pc); fdc_recv(rom, pc);
+    }
+    report_st3(0);
+
     // Bus timeout: six accesses, each reported as start (0x0368), data (0x036A), IRQ count (0x036C)
-    mov_ax_imm(rom, pc, 0x08C0); mov_mem_ax(rom, pc, 0x01DC); // IVT[0x77]
+    mov_ax_imm(rom, pc, 0x1EC0); mov_mem_ax(rom, pc, 0x01DC); // IVT[0x77]
     mov_ax_imm(rom, pc, 0xFE00); mov_mem_ax(rom, pc, 0x01DE);
     mov_ax_imm(rom, pc, 0x0000); mov_mem_ax(rom, pc, 0x0514);
     mov_ax_imm(rom, pc, 0x00ED); out_imm_al(rom, pc, 0x62);   // Unmask PIC0 IR1 and IR4
@@ -648,6 +693,11 @@ static std::vector<uint8_t> build_test_bios() {
     hlt(rom, pc);
     hlt(rom, pc);
 
+    if (pc > 0x1E00) { // The interrupt handlers start here
+        fprintf(stderr, "Test ROM too large: code ends at 0x%04zX\n", pc);
+        exit(1);
+    }
+
     // --- Reset vector at 0x1FF0 (physical 0xFFFF0): JMP FAR 0xFE00:0x0000 ---
     size_t rv = 0x1FF0;
     emit8(rom, rv, 0xEA);
@@ -778,6 +828,8 @@ int main(int argc, char** argv) {
     struct TimeoutProbe { int start, end; uint16_t data, irqs; };
     std::vector<TimeoutProbe> tmo;
     std::vector<uint16_t> rom_words;
+    std::vector<uint8_t>  st3;
+    std::vector<int>      motor_marks;
     bool     kbd_injected   = false;
     bool     mouse_injected = false;
     // Keyboard event script, injected during the video tests after checkpoint 0x000B
@@ -934,6 +986,10 @@ int main(int argc, char** argv) {
                 val_mouse_hdr = data;
             } else if (port == 0x0362) {
                 val_mouse_dxy = data;
+            } else if (port == 0x035C) {
+                st3.push_back(data & 0xFF);
+            } else if (port == 0x035E) {
+                motor_marks.push_back(cyc);
             } else if (port == 0x0358) {
                 dut->ram_size_sel = data & 7;
             } else if (port == 0x035A) {
@@ -1030,6 +1086,20 @@ int main(int argc, char** argv) {
     }
     check("Boot ROM checksum unchanged at 896 KB", got8 && !(sum_even & 0xFF) && !(sum_odd & 0xFF), sum_even & 0xFF, 0);
 
+    // ST3 = {FT, WP, RDY, T0, motor on, HD, US}. The test build shortens the 32 ms motor step to 2000 clocks.
+    const bool got_st3 = (st3.size() == 4), got_marks = (motor_marks.size() == 6);
+    check("Floppy motor off before first command", got_st3 && st3[0] == 0x30, got_st3 ? st3[0] : 0, 0x30);
+    check("Floppy motor on after a read",          got_st3 && st3[1] == 0x38, got_st3 ? st3[1] : 0, 0x38);
+    check("Floppy motor on seen from drive 1",     got_st3 && st3[2] == 0x19, got_st3 ? st3[2] : 0, 0x19);
+    check("Floppy motor stops during FDC reset",   got_st3 && st3[3] == 0x30, got_st3 ? st3[3] : 0, 0x30);
+    static const int motor_steps[3] = {1 + 94, 15 + 94, 16 + 94}; // Head Unload Time + 3 s
+    static const char* const motor_names[3] = {"Floppy motor run-on, HUT 1 (steps)", "Floppy motor run-on, HUT 15 (steps)",
+                                               "Floppy motor run-on, HUT 0 (steps)"};
+    for (int i = 0; i < 3; i++) {
+        const int steps = got_marks ? (motor_marks[2 * i + 1] - motor_marks[2 * i]) / 2000 : 0;
+        check(motor_names[i], steps >= motor_steps[i] - 1 && steps <= motor_steps[i] + 1, steps, motor_steps[i]);
+    }
+
     // Every frame of a cell must show 'on' or 'off', and 'off' must appear exactly n_off times
     auto attr_check = [&](const char* name, int cell, int style, uint16_t on, uint16_t off, int n_off) {
         int bad = (static_cast<int>(attr_frames.size()) == ATTR_FRAMES) ? 0 : 1, offs = 0;
@@ -1109,7 +1179,7 @@ int main(int argc, char** argv) {
 
     delete dut;
     if (fails == 0) {
-        printf("\nALL 56 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 63 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);

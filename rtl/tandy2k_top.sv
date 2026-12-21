@@ -29,7 +29,8 @@ module tandy2k_top #(
     parameter bit CPU_8MHZ_PACING = 1'b1,
     parameter bit USE_EXT_RAM     = 1'b0,
     parameter int SIM_RAM_KB      = 128,        // Internal BRAM size when USE_EXT_RAM=0
-    parameter int CLK_HZ          = 56000000
+    parameter int CLK_HZ          = 56000000,
+    parameter int FDC_MOTOR_TICK_CLKS = 1792000 // 32 ms floppy motor timing step (shortened by the tests)
 ) (
     input  logic        clk_sys,                // 56.000 MHz
     input  logic        reset,
@@ -662,7 +663,9 @@ module tandy2k_top #(
     logic       fdc_int;
     logic [1:0] fdc_led;
 
-    i8272_fdc fdc (
+    i8272_fdc #(
+        .MOTOR_TICK_CLKS (FDC_MOTOR_TICK_CLKS)
+    ) fdc (
         .clk          (clk_sys),
         .reset        (cpu_reset),
         .fdc_reset_in (!fdc_rst_n),

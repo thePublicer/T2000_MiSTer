@@ -170,6 +170,7 @@ $(TEST_BIN): $(RTL_FILES) tb_tandy2k.cpp
 	$(VERILATOR) $(VERILATOR_FLAGS) -O2 \
 		--Mdir $(OBJ_DIR) \
 		-GCPU_8MHZ_PACING=0 \
+		-GFDC_MOTOR_TICK_CLKS=2000 \
 		$(RTL_FILES) tb_tandy2k.cpp
 
 test: $(TEST_BIN)

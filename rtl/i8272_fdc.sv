@@ -20,7 +20,8 @@
 module i8272_fdc #(
     parameter int RESET_DELAY_CLKS = 5600, // ~100 us @ 56.000 MHz (matches MAME upd765 poll_timer)
     parameter int SEEK_DELAY_CLKS  = 5600, // ~100 us @ 56.000 MHz (prevents instant IRQ race)
-    parameter int ID_DELAY_CLKS    = 2800  // ~50 us @ 56.000 MHz
+    parameter int ID_DELAY_CLKS    = 2800, // ~50 us @ 56.000 MHz
+    parameter int MOTOR_TICK_CLKS  = 1792000 // 32 ms: one Head Unload Time step with the 4 MHz FDC clock
 ) (
     input  logic        clk,
     input  logic        reset,
@@ -42,7 +43,7 @@ module i8272_fdc #(
     // Interrupt & DMA outputs
     output logic        fdc_int,        // Direct INTRQ level -> PIC0 IR4
     output logic        fdc_drq,        // DMA request -> busdmarq[0]
-    output logic [1:0]  drive_led,      // Motor / activity LEDs for Drive A & B
+    output logic [1:0]  drive_led,      // Activity LEDs for Drive A & B
 
     // MiSTer hps_io virtual floppy interface (VDNUM=2, BLKSZ=2 = 512 B sectors)
     input  logic [1:0]  img_mounted,
@@ -219,6 +220,71 @@ module i8272_fdc #(
     logic        fdc_seen_cmd;
     logic [1:0]  img_mounted_prev;
     logic [1:0]  media_chg_pend;
+
+    // Drive motor. HDL is high from a read/write command until the programmed Head Unload Time after it.
+    // MTRON = HDL or a ~3 s one-shot (74LS123 U132) started when HDL falls; both drives share it. The
+    // board wires MTRON to the 8272A two-sided input, so ST3 bit 3 is a motor-on status.
+    localparam logic [6:0] MOTOR_OFF_TICKS = 7'd94; // 3 s
+    logic [3:0]  hut;           // SPECIFY Head Unload Time (0 = 16 steps)
+    logic        cmd_load;      // 1-clk: a read/write command starts and loads the head
+    logic        cmd_active;    // ...and has not reached its result phase yet
+    logic        hdl;
+    logic [6:0]  motor_ticks;   // Ticks left: head unload while hdl = 1, then the one-shot
+    logic [20:0] motor_div;
+    wire         motor_on = hdl || (motor_ticks != 7'd0);
+
+    always_comb begin
+        cmd_load = 1'b0;
+        if (state == ST_CMD_DISPATCH && !cmd_args[0][1] && mounted[cmd_args[0][0]]) begin
+            case (cmd_op5)
+                5'h05, 5'h06, 5'h09, 5'h0A, 5'h0C, 5'h0D: cmd_load = 1'b1;
+                default: ;
+            endcase
+        end
+    end
+
+    always_ff @(posedge clk or posedge reset) begin
+        if (reset) begin
+            hut         <= 4'd0;
+            cmd_active  <= 1'b0;
+            hdl         <= 1'b0;
+            motor_ticks <= 7'd0;
+            motor_div   <= 21'd0;
+        end else begin
+            motor_div <= (motor_div == 21'(MOTOR_TICK_CLKS - 1)) ? 21'd0 : motor_div + 21'd1;
+
+            if (state == ST_CMD_DISPATCH && cmd_op5 == 5'h03)
+                hut <= cmd_args[0][3:0];
+
+            if (sw_reset) begin
+                // FDC reset drops HDL at once; the one-shot is outside the FDC and still runs
+                cmd_active <= 1'b0;
+                hdl        <= 1'b0;
+                if (hdl) begin
+                    motor_ticks <= MOTOR_OFF_TICKS;
+                    motor_div   <= 21'd0;
+                end else if (motor_ticks != 7'd0 && motor_div == 21'(MOTOR_TICK_CLKS - 1)) begin
+                    motor_ticks <= motor_ticks - 7'd1;
+                end
+            end else if (cmd_load) begin
+                cmd_active <= 1'b1;
+                hdl        <= 1'b1;
+            end else if (cmd_active) begin
+                if (state == ST_RESULT || state == ST_IDLE) begin
+                    cmd_active  <= 1'b0;
+                    motor_ticks <= {2'b00, hut == 4'd0, hut};
+                    motor_div   <= 21'd0;
+                end
+            end else if (motor_ticks != 7'd0 && motor_div == 21'(MOTOR_TICK_CLKS - 1)) begin
+                if (hdl && motor_ticks == 7'd1) begin
+                    hdl         <= 1'b0;
+                    motor_ticks <= MOTOR_OFF_TICKS;
+                end else begin
+                    motor_ticks <= motor_ticks - 7'd1;
+                end
+            end
+        end
+    end
 
     // Command / Result buffers
     logic [4:0]  cmd_op5;
@@ -652,7 +718,7 @@ module i8272_fdc #(
                                 drv_wp,
                                 drv_ok,                             // Ready matches mounted drive
                                 (!us[1]) && (pcn[us] == 8'd0),      // T0 (drives 0/1 only)
-                                (!us[1]) && (h_cnt == 2'd2),        // TS (drives 0/1 only)
+                                motor_on,                           // TS input = MTRON
                                 hd,
                                 us
                             };
