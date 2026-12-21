@@ -15,7 +15,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 - [x] `rtl/tandy2k_kbd.sv`: PS/2 Set-2 → Tandy 2000 HLE scancode translator (`PIC1 IR0`).
 - [x] `rtl/tandy2k_clkmouse.sv`: SAB3019-compatible 4-register BCD RTC (Month/Date/Hours/Minutes with full rollover and masked readback, synced from MiSTer `RTC`) + 3-button PS/2 mouse adapter (`0x02FC-0x02FF`, `PIC1 IR2`).
 - [x] `rtl/tandy2k_ddram.sv`: Configurable 128 KB–896 KB system RAM in MiSTer DDR3.
-- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 104/104 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
+- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 107/107 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
 
 ## 2. MiSTer FPGA Build & Hardware Verification
 
@@ -30,7 +30,7 @@ Living checklist of completed baseline features and planned work across FPGA har
   - User Port RS-232 serial connectivity (`UART_RXD`/`UART_TXD` + flow control).
 - [x] Add monochrome monitor palette option (**Color / Green / Amber**) to the MiSTer OSD in `T2000.sv`. It tints the color picture inside the core; a real VM-1 instead shows the text or Hi-Res plane 0 directly (`vidouts`, see Section 3).
 - [x] Add a Hi-Res graphics board install/remove toggle to the MiSTer OSD, applied at reset. Removed: status port reads `FFh`, `E0000h` times out, and text shows in half/full intensity without the palette. MS-DOS works; Flight Simulator does not check for the board and shows a blank screen.
-- [ ] Audit `rtl/i8272_fdc.sv` mount persistence across OSD soft resets to match `rtl/tandy2k_hdc.sv`.
+- [x] Audit `rtl/i8272_fdc.sv` mount persistence across OSD soft resets to match `rtl/tandy2k_hdc.sv`. Floppies used to be lost on every reset; they now stay mounted, with their write protection and geometry.
 
 ## 3. Video Subsystem (`rtl/tandy2k_video.sv`)
 

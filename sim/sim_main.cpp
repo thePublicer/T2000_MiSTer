@@ -751,6 +751,7 @@ void print_usage(const char *prog) {
         << "  --shot-frames <f1,f2,...> Save intermediate frames as <base>_f<N>.png\n"
         << "  --keys <f:tok,...>        Inject timed PS/2 keystrokes (e.g. 30:a,40:enter)\n"
         << "  --mouse <f:dx:dy:b,...>   Inject timed PS/2 mouse events (b: 1=L, 2=R, 4=M)\n"
+        << "  --reset-at <f>            Reset the machine at frame f, keeping the mounted images\n"
         << "  --swap-fdd0 <f:path[:ro]> Swap Floppy A: image at frame f (optional :ro)\n"
         << "  --wav <out.wav>           Record stereo 16-bit PCM audio to WAV\n"
         << "  --printer <out.bin>       Save everything sent to the printer port\n"
@@ -810,6 +811,7 @@ int main(int argc, char **argv) {
     std::string swap_fdd0_path;
     bool swap_fdd0_ro = false;
     bool swap_fdd0_done = false;
+    int reset_frame = -1;
 
     bool log_io = false;
     bool log_fdc = false;
@@ -893,6 +895,8 @@ int main(int argc, char **argv) {
             if (!parse_script_keys(need_val("--keys"), script_keys)) return 1;
         } else if (arg == "--mouse") {
             if (!parse_script_mouse(need_val("--mouse"), script_mouse)) return 1;
+        } else if (arg == "--reset-at") {
+            reset_frame = std::atoi(need_val("--reset-at").c_str());
         } else if (arg == "--swap-fdd0") {
             std::string spec = need_val("--swap-fdd0");
             size_t colon = spec.find(':');
@@ -1103,14 +1107,14 @@ int main(int argc, char **argv) {
         }
         dut->ioctl_download = 0;
         for (int i = 0; i < 8; ++i) tick();
-
-        for (int d = 0; d < 5; ++d) {
-            if (drives[d].mounted) pulse_mount(d);
-        }
         push_host_rtc();
     };
 
     load_bios_and_reset();
+    // Report each image once, as MiSTer does. The core must remember them through later resets
+    for (int d = 0; d < 5; ++d) {
+        if (drives[d].mounted) pulse_mount(d);
+    }
 
 #ifdef USE_SDL2
     tandy2k_sdl::SdlFrontend sdl;
@@ -1515,6 +1519,13 @@ int main(int argc, char **argv) {
             ps2_mouse_reg = toggle | (dy_u << 16) | (dx_u << 8) | (sy << 5) | (sx << 4) | (ev.btns & 7U);
             dut->ps2_mouse = ps2_mouse_reg;
             last_script_mouse_cyc = cycles;
+        }
+
+        // Scripted reset (works in headless and GUI modes)
+        if (reset_frame >= 0 && frames >= reset_frame) {
+            reset_frame = -1;
+            load_bios_and_reset();
+            std::cout << "[frame " << frames << "] Reset\n";
         }
 
         // Scripted Floppy A: swap (works in headless and GUI modes)

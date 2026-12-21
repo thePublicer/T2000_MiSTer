@@ -27,6 +27,7 @@
 //   21. Printer output file: appending after used sectors, idle save, full sectors, paper out, new file
 //   22. Monitor setting: all 16 IRGB colors in color, green and amber
 //   23. Hi-Res board removed or installed: status, memory, text without a palette, change only at reset
+//   24. Mounted floppies, write protection and geometry survive a ROM download and a reset
 //
 //  The ROM reports through debug ports 0x034C-0x037E (unused PCS6* range, so they never time out)
 //============================================================================
@@ -944,6 +945,26 @@ static std::vector<uint8_t> build_board_bios() {
     return rom;
 }
 
+// Test 24: reports ST3 for both floppy drives (0x035C), then starts a read of drive B: C 0, H 0, R 15,
+// a sector that only exists if the drive still knows it holds a 1.2 MB disk.
+static std::vector<uint8_t> build_floppy_bios() {
+    std::vector<uint8_t> rom(8192, 0xFF);
+    size_t pc = 0;
+    cli(rom, pc);
+    mov_ax_imm(rom, pc, 0x0020); out_imm_al(rom, pc, 0x00); // FDCRESET* high
+    for (uint8_t drive = 0; drive < 2; drive++) {
+        fdc_send(rom, pc, 0x04);
+        fdc_send(rom, pc, drive);
+        fdc_recv(rom, pc);
+        mov_dx_imm(rom, pc, 0x035C); out_dx_al(rom, pc);
+    }
+    for (uint8_t v : {0x46, 0x01, 0x00, 0x00, 0x0F, 0x02, 0x0F, 0x1B, 0xFF}) fdc_send(rom, pc, v);
+    hlt(rom, pc);
+    size_t rv = 0x1FF0;
+    emit8(rom, rv, 0xEA); emit16(rom, rv, 0x0000); emit16(rom, rv, 0xFE00);
+    return rom;
+}
+
 int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
     Vtandy2k_top* dut = new Vtandy2k_top;
@@ -1671,9 +1692,42 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Test 24: A: is the 720 KB disk mounted at the start of the run, before several resets
+    auto mount_b = [&](uint64_t size) {
+        dut->img_size     = size;
+        dut->img_readonly = 1;
+        dut->img_mounted  = 0x2;
+        tick();
+        dut->img_mounted  = 0;
+        tick();
+    };
+    auto run_floppy = [&](const char* name, uint32_t want_a, uint32_t want_b, bool want_read) {
+        std::vector<uint32_t> sts;
+        bool read = false;
+        for (int cyc = 0; cyc < 200000 && !read; cyc++) {
+            tick();
+            if (dut->dbg_io_wr && (dut->dbg_bus_addr & 0xFFFF) == 0x035C) sts.push_back(dut->dbg_bus_data & 0x60);
+            if ((dut->sd_rd & 0x2) && dut->sd_lba1 == 14) read = true;
+        }
+        const uint32_t got = (sts.size() == 2) ? (sts[0] << 8 | sts[1]) : 0xDEAD;
+        check(name, got == (want_a << 8 | want_b) && read == want_read, got, want_a << 8 | want_b);
+    };
+    mount_b(1228800);
+    download(build_floppy_bios());                  // As when MiSTer sends boot.rom
+    run_floppy("Floppies kept: ROM download", 0x20, 0x60, true);
+    dut->reset = 1;                                 // As for Reset in the OSD
+    for (int i = 0; i < 10; i++) tick();
+    dut->reset = 0;
+    run_floppy("Floppies kept: reset", 0x20, 0x60, true);
+    dut->reset = 1;
+    for (int i = 0; i < 10; i++) tick();
+    mount_b(0);                                     // Ejected while the machine is held in reset
+    dut->reset = 0;
+    run_floppy("Floppy ejected during reset", 0x20, 0x00, false);
+
     delete dut;
     if (fails == 0) {
-        printf("\nALL 104 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 107 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);

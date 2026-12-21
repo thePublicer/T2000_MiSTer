@@ -65,75 +65,62 @@ module i8272_fdc #(
     // -------------------------------------------------------------------------
     // Drive Mount State & Auto-Detected Geometry (Drives 0 & 1)
     // -------------------------------------------------------------------------
-    logic [1:0] mounted;
-    logic [1:0] wp;
-    logic [7:0] drv_cyls       [0:1];
-    logic [1:0] drv_heads      [0:1];
-    logic [4:0] drv_spt        [0:1];
-    logic [1:0] drv_trk0_spt10;
-    logic [1:0] drv_trk40_key;
-    logic [1:0] drv_fs2k;
+    logic [1:0] mounted        = 2'b00;
+    logic [1:0] wp             = 2'b00;
+    logic [7:0] drv_cyls       [0:1] = '{8'd80, 8'd80};
+    logic [1:0] drv_heads      [0:1] = '{2'd2, 2'd2};
+    logic [4:0] drv_spt        [0:1] = '{5'd9, 5'd9};
+    logic [1:0] drv_trk0_spt10 = 2'b00;
+    logic [1:0] drv_trk40_key  = 2'b00;
+    logic [1:0] drv_fs2k       = 2'b00;
 
-    always_ff @(posedge clk or posedge reset) begin
-        if (reset) begin
-            mounted        <= 2'b00;
-            wp             <= 2'b00;
-            drv_cyls[0]    <= 8'd80;
-            drv_cyls[1]    <= 8'd80;
-            drv_heads[0]   <= 2'd2;
-            drv_heads[1]   <= 2'd2;
-            drv_spt[0]     <= 5'd9;
-            drv_spt[1]     <= 5'd9;
-            drv_trk0_spt10 <= 2'b00;
-            drv_trk40_key  <= 2'b00;
-            drv_fs2k       <= 2'b00;
-        end else begin
-            for (int d = 0; d < 2; d++) begin
-                if (img_mounted[d]) begin
-                    if (img_size == 64'd0) begin
-                        mounted[d]        <= 1'b0;
-                        wp[d]             <= 1'b0;
-                        drv_trk0_spt10[d] <= 1'b0;
-                        drv_trk40_key[d]  <= 1'b0;
-                        drv_fs2k[d]       <= 1'b0;
-                    end else begin
-                        mounted[d]        <= 1'b1;
-                        wp[d]             <= img_readonly;
-                        drv_trk0_spt10[d] <= 1'b0;
-                        drv_trk40_key[d]  <= 1'b0;
-                        drv_fs2k[d]       <= 1'b0;
-                        case (img_size[31:0])
-                            32'd163840: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd1; drv_spt[d] <= 5'd8;  end // 160 KB (40x1x8)
-                            32'd184320: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd1; drv_spt[d] <= 5'd9;  end // 180 KB (40x1x9)
-                            32'd161792, // 35x1x9 + T0:10
-                            32'd166400, // 36x1x9 + T0:10
-                            32'd171008, // 37x1x9 + T0:10
-                            32'd175616, // 38x1x9 + T0:10
-                            32'd180224, // 39x1x9 + T0:10
-                            32'd184832, // 40x1x9 + T0:10 (Mindset Vyper single-sided format)
-                            32'd189440: begin drv_cyls[d] <= 8'd42; drv_heads[d] <= 2'd1; drv_spt[d] <= 5'd9; drv_trk0_spt10[d] <= 1'b1; end
-                            32'd204800: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd1; drv_spt[d] <= 5'd10; end // 200 KB (40x1x10)
-                            32'd327680: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd8;  end // 320 KB (40x2x8)
-                            32'd368640: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd9;  end // 360 KB (40x2x9)
-                            32'd369664: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd9; drv_trk40_key[d] <= 1'b1; end // 360 KB + Track 40 key (R=0x90, GW-BASIC)
-                            32'd409600: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd5; drv_fs2k[d] <= 1'b1; end // 400 KB MS Flight Simulator 2.12 (T0H0: 8x512, others: 5x1024 R=101..105)
-                            32'd737280: begin drv_cyls[d] <= 8'd80; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd9;  end // 720 KB (80x2x9)
-                            32'd1228800:begin drv_cyls[d] <= 8'd80; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd15; end // 1.2 MB (80x2x15)
-                            32'd1474560:begin drv_cyls[d] <= 8'd80; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd18; end // 1.44 MB (80x2x18)
-                            default: begin
-                                // Any raw PC/Mindset image under 256 KB is single-sided
-                                if (img_size[31:0] < 32'd262144) begin
-                                    drv_cyls[d]  <= 8'd42;
-                                    drv_heads[d] <= 2'd1;
-                                    drv_spt[d]   <= 5'd9;
-                                end else begin
-                                    drv_cyls[d]  <= 8'd40;
-                                    drv_heads[d] <= 2'd2;
-                                    drv_spt[d]   <= 5'd9;
-                                end
+    // Mounted images persist across a CPU/OSD reset: the HPS reports a mount only once
+    always_ff @(posedge clk) begin
+        for (int d = 0; d < 2; d++) begin
+            if (img_mounted[d]) begin
+                if (img_size == 64'd0) begin
+                    mounted[d]        <= 1'b0;
+                    wp[d]             <= 1'b0;
+                    drv_trk0_spt10[d] <= 1'b0;
+                    drv_trk40_key[d]  <= 1'b0;
+                    drv_fs2k[d]       <= 1'b0;
+                end else begin
+                    mounted[d]        <= 1'b1;
+                    wp[d]             <= img_readonly;
+                    drv_trk0_spt10[d] <= 1'b0;
+                    drv_trk40_key[d]  <= 1'b0;
+                    drv_fs2k[d]       <= 1'b0;
+                    case (img_size[31:0])
+                        32'd163840: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd1; drv_spt[d] <= 5'd8;  end // 160 KB (40x1x8)
+                        32'd184320: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd1; drv_spt[d] <= 5'd9;  end // 180 KB (40x1x9)
+                        32'd161792, // 35x1x9 + T0:10
+                        32'd166400, // 36x1x9 + T0:10
+                        32'd171008, // 37x1x9 + T0:10
+                        32'd175616, // 38x1x9 + T0:10
+                        32'd180224, // 39x1x9 + T0:10
+                        32'd184832, // 40x1x9 + T0:10 (Mindset Vyper single-sided format)
+                        32'd189440: begin drv_cyls[d] <= 8'd42; drv_heads[d] <= 2'd1; drv_spt[d] <= 5'd9; drv_trk0_spt10[d] <= 1'b1; end
+                        32'd204800: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd1; drv_spt[d] <= 5'd10; end // 200 KB (40x1x10)
+                        32'd327680: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd8;  end // 320 KB (40x2x8)
+                        32'd368640: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd9;  end // 360 KB (40x2x9)
+                        32'd369664: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd9; drv_trk40_key[d] <= 1'b1; end // 360 KB + Track 40 key (R=0x90, GW-BASIC)
+                        32'd409600: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd5; drv_fs2k[d] <= 1'b1; end // 400 KB MS Flight Simulator 2.12 (T0H0: 8x512, others: 5x1024 R=101..105)
+                        32'd737280: begin drv_cyls[d] <= 8'd80; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd9;  end // 720 KB (80x2x9)
+                        32'd1228800:begin drv_cyls[d] <= 8'd80; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd15; end // 1.2 MB (80x2x15)
+                        32'd1474560:begin drv_cyls[d] <= 8'd80; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd18; end // 1.44 MB (80x2x18)
+                        default: begin
+                            // Any raw PC/Mindset image under 256 KB is single-sided
+                            if (img_size[31:0] < 32'd262144) begin
+                                drv_cyls[d]  <= 8'd42;
+                                drv_heads[d] <= 2'd1;
+                                drv_spt[d]   <= 5'd9;
+                            end else begin
+                                drv_cyls[d]  <= 8'd40;
+                                drv_heads[d] <= 2'd2;
+                                drv_spt[d]   <= 5'd9;
                             end
-                        endcase
-                    end
+                        end
+                    endcase
                 end
             end
         end
