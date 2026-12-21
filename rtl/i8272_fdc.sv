@@ -71,6 +71,7 @@ module i8272_fdc #(
     logic [4:0] drv_spt        [0:1];
     logic [1:0] drv_trk0_spt10;
     logic [1:0] drv_trk40_key;
+    logic [1:0] drv_fs2k;
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
@@ -84,6 +85,7 @@ module i8272_fdc #(
             drv_spt[1]     <= 5'd9;
             drv_trk0_spt10 <= 2'b00;
             drv_trk40_key  <= 2'b00;
+            drv_fs2k       <= 2'b00;
         end else begin
             for (int d = 0; d < 2; d++) begin
                 if (img_mounted[d]) begin
@@ -92,11 +94,13 @@ module i8272_fdc #(
                         wp[d]             <= 1'b0;
                         drv_trk0_spt10[d] <= 1'b0;
                         drv_trk40_key[d]  <= 1'b0;
+                        drv_fs2k[d]       <= 1'b0;
                     end else begin
                         mounted[d]        <= 1'b1;
                         wp[d]             <= img_readonly;
                         drv_trk0_spt10[d] <= 1'b0;
                         drv_trk40_key[d]  <= 1'b0;
+                        drv_fs2k[d]       <= 1'b0;
                         case (img_size[31:0])
                             32'd163840: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd1; drv_spt[d] <= 5'd8;  end // 160 KB (40x1x8)
                             32'd184320: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd1; drv_spt[d] <= 5'd9;  end // 180 KB (40x1x9)
@@ -111,6 +115,7 @@ module i8272_fdc #(
                             32'd327680: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd8;  end // 320 KB (40x2x8)
                             32'd368640: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd9;  end // 360 KB (40x2x9)
                             32'd369664: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd9; drv_trk40_key[d] <= 1'b1; end // 360 KB + Track 40 key (R=0x90, GW-BASIC)
+                            32'd409600: begin drv_cyls[d] <= 8'd40; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd5; drv_fs2k[d] <= 1'b1; end // 400 KB MS Flight Simulator 2.12 (T0H0: 8x512, others: 5x1024 R=101..105)
                             32'd737280: begin drv_cyls[d] <= 8'd80; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd9;  end // 720 KB (80x2x9)
                             32'd1228800:begin drv_cyls[d] <= 8'd80; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd15; end // 1.2 MB (80x2x15)
                             32'd1474560:begin drv_cyls[d] <= 8'd80; drv_heads[d] <= 2'd2; drv_spt[d] <= 5'd18; end // 1.44 MB (80x2x18)
@@ -211,6 +216,9 @@ module i8272_fdc #(
     logic [7:0]  seek_delay_pcn;
     logic [7:0]  seek_delay_st0;
     logic [15:0] id_delay_cnt;
+    logic        fdc_seen_cmd;
+    logic [1:0]  img_mounted_prev;
+    logic [1:0]  media_chg_pend;
 
     // Command / Result buffers
     logic [4:0]  cmd_op5;
@@ -239,6 +247,8 @@ module i8272_fdc #(
     logic [9:0]  sec_len;       // Transfer bytes per sector (128..512)
     logic [9:0]  byte_idx;
     logic        tc_latched;
+    logic        sub_blk;       // 2nd 512-byte half of a 1024-byte (N=3) sector
+    logic        eot_is_nd;     // 1 when ST_EXEC_RD_EOT_WAIT timeout reports ND (0x04) vs EN (0x80)
     logic [31:0] active_lba;
     logic        sd_ack_seen;
 
@@ -268,6 +278,8 @@ module i8272_fdc #(
     //   copy-protection sector IDs 0x82..0x83 (slots 2..3 -> LBAs 1..2).
     // - Mindset GW-BASIC master diskette (369,664 B, drv_trk40_key=1) formats an
     //   extra Track 40 (C=0x28, H=0..1) containing only sector ID R=0x90 (LBAs 720..721).
+    // - Tandy 2000 MS Flight Simulator 2.12 (409,600 B, drv_fs2k=1) has 8x512 B
+    //   (R=1..8) on Track (0,0) and 5x1024 B (R=101..105) on all other tracks.
     function automatic logic is_sec_valid(
         input logic [7:0] c,
         input logic [7:0] h,
@@ -276,12 +288,20 @@ module i8272_fdc #(
         input logic [1:0] h_cnt,
         input logic [4:0] s_cnt,
         input logic       t0_s10,
-        input logic       t40_key
+        input logic       t40_key,
+        input logic       fs2k_en
     );
         logic       t0_c0h0;
         logic       t0_highbit;
         logic [7:0] max_r;
         logic [7:0] r_eff;
+        if (fs2k_en) begin
+            if ((c >= 8'd40) || (h >= 8'd2))
+                return 1'b0;
+            if ((c == 8'd0) && (h == 8'd0))
+                return (r >= 8'd1) && (r <= 8'd8);
+            return (r >= 8'd101) && (r <= 8'd105);
+        end
         if (t40_key && (c == 8'd40) && (h < {6'd0, h_cnt}) && (r == 8'h90))
             return 1'b1;
         t0_c0h0    = t0_s10 && (c == 8'd0) && (h == 8'd0);
@@ -299,6 +319,8 @@ module i8272_fdc #(
     // On Mindset Vyper (t0_s10=1), Track 0 sectors are numbered 1..9, 12 (0x0C) so R=12 maps to LBA 9.
     // On Mindset Odesta Chess 7.0 (160 KB 40x1x8), Track 0 high-bit IDs (0x82..0x83) map to LBAs 1..2.
     // On Mindset GW-BASIC (t40_key=1), Track 40 (C=0x28, H=0..1, R=0x90) maps to LBAs 720..721.
+    // On Tandy 2000 MS Flight Simulator 2.12 (fs2k_en=1), T0H0 is LBAs 0..7 and tracks 1..79 occupy
+    // 10 LBAs each (5 x 1024 B sectors R=101..105 -> 2 consecutive 512 B blocks per sector).
     logic [31:0] calc_lba;
     always_comb begin
         logic [15:0] track_idx;
@@ -308,12 +330,14 @@ module i8272_fdc #(
         logic [4:0]  s_cnt;
         logic        t0_s10;
         logic        t40_key;
+        logic        fs2k_en;
         logic        t0_highbit;
         logic [7:0]  r_eff;
         h_cnt      = cur_us[0] ? drv_heads[1]      : drv_heads[0];
         s_cnt      = cur_us[0] ? drv_spt[1]        : drv_spt[0];
         t0_s10     = cur_us[0] ? drv_trk0_spt10[1] : drv_trk0_spt10[0];
         t40_key    = cur_us[0] ? drv_trk40_key[1]  : drv_trk40_key[0];
+        fs2k_en    = cur_us[0] ? drv_fs2k[1]       : drv_fs2k[0];
         track_idx  = ({8'd0, cur_c} * {14'd0, h_cnt}) + {8'd0, cur_h};
         t0_highbit = (track_idx == 16'd0) && (h_cnt == 2'd1) && (s_cnt == 5'd8) && cur_r[7];
         r_eff      = t0_highbit ? {1'b0, cur_r[6:0]} : cur_r;
@@ -321,10 +345,16 @@ module i8272_fdc #(
         sec_linear = (track_idx * {11'd0, s_cnt}) + {8'd0, sec_ofs};
         if (t0_s10 && (track_idx != 16'd0))
             sec_linear = sec_linear + 16'd1;
-        if (t40_key && (cur_c == 8'd40) && (cur_r == 8'h90))
+        if (fs2k_en) begin
+            if (track_idx == 16'd0)
+                calc_lba = {24'd0, cur_r - 8'd1};
+            else
+                calc_lba = {16'd0, (track_idx * 16'd10) + ({8'd0, cur_r - 8'd101} << 1)};
+        end else if (t40_key && (cur_c == 8'd40) && (cur_r == 8'h90)) begin
             calc_lba = 32'd720 + {24'd0, cur_h};
-        else
+        end else begin
             calc_lba = {16'd0, sec_linear};
+        end
     end
 
     // Sector buffer write mux: SD read download vs Host DMA/PIO write vs Pad/Format fill
@@ -450,30 +480,46 @@ module i8272_fdc #(
             sec_len        <= 10'd512;
             byte_idx       <= 10'd0;
             tc_latched     <= 1'b0;
+            sub_blk        <= 1'b0;
+            eot_is_nd      <= 1'b0;
             active_lba     <= 32'd0;
-            sd_rd          <= 2'b00;
-            sd_wr          <= 2'b00;
-            sd_ack_seen    <= 1'b0;
+            sd_rd            <= 2'b00;
+            sd_wr            <= 2'b00;
+            sd_ack_seen      <= 1'b0;
+            fdc_seen_cmd     <= 1'b0;
+            img_mounted_prev <= 2'b00;
+            media_chg_pend   <= 2'b00;
         end else if (sw_reset) begin
             // Software reset via 0x8050 bit 2: drop INTRQ and schedule 4 drive-ready
             // polling interrupts after ~100 us (matches i8272A / MAME upd765.cpp)
-            state          <= ST_IDLE;
-            intrq          <= 1'b0;
-            non_dma        <= 1'b0;
+            state            <= ST_IDLE;
+            intrq            <= 1'b0;
+            non_dma          <= 1'b0;
             for (int i = 0; i < 4; i++) begin
                 pcn[i]      <= 8'd0;
                 seek_st0[i] <= 8'h00;
             end
-            drive_busy     <= 4'b0000;
-            seek_int_pend  <= 4'b0000;
-            reset_irq_cnt  <= 16'(RESET_DELAY_CLKS);
-            seek_delay_cnt <= 16'd0;
-            id_delay_cnt   <= 16'd0;
-            sd_rd          <= 2'b00;
-            sd_wr          <= 2'b00;
-            sd_ack_seen    <= 1'b0;
-            tc_latched     <= 1'b0;
+            drive_busy       <= 4'b0000;
+            seek_int_pend    <= 4'b0000;
+            reset_irq_cnt    <= 16'(RESET_DELAY_CLKS);
+            seek_delay_cnt   <= 16'd0;
+            id_delay_cnt     <= 16'd0;
+            sd_rd            <= 2'b00;
+            sd_wr            <= 2'b00;
+            sd_ack_seen      <= 1'b0;
+            tc_latched       <= 1'b0;
+            sub_blk          <= 1'b0;
+            eot_is_nd        <= 1'b0;
+            img_mounted_prev <= img_mounted;
+            media_chg_pend   <= 2'b00;
         end else begin
+            // Track live floppy swaps after the FDC has received at least one command
+            img_mounted_prev <= img_mounted;
+            for (int d = 0; d < 2; d++) begin
+                if (fdc_seen_cmd && img_mounted[d] && !img_mounted_prev[d])
+                    media_chg_pend[d] <= 1'b1;
+            end
+
             // Background timers: reset drive-ready polling & RECALIBRATE/SEEK completion
             if (reset_irq_cnt != 16'd0) begin
                 if (reset_irq_cnt == 16'd1) begin
@@ -501,6 +547,21 @@ module i8272_fdc #(
                 end
             end
 
+            if (media_chg_pend != 2'b00 && state == ST_IDLE && !fifo_wr &&
+                reset_irq_cnt == 16'd0 && seek_delay_cnt == 16'd0 && !intrq) begin
+                if (media_chg_pend[0]) begin
+                    media_chg_pend[0] <= 1'b0;
+                    seek_st0[0]       <= 8'hC0;
+                    seek_int_pend[0]  <= 1'b1;
+                    intrq             <= 1'b1;
+                end else begin
+                    media_chg_pend[1] <= 1'b0;
+                    seek_st0[1]       <= 8'hC1;
+                    seek_int_pend[1]  <= 1'b1;
+                    intrq             <= 1'b1;
+                end
+            end
+
             // Latch asynchronous terminal count pulse (Tandy 2000 FLDTC*) during execution states
             if (tc_pulse && (
                 state == ST_SD_RD_REQ    || state == ST_SD_RD_WAIT   ||
@@ -520,13 +581,14 @@ module i8272_fdc #(
                 ST_IDLE: begin
                     if (fifo_wr) begin
                         logic [3:0] n_args;
-                        cmd_op5   <= host_wdata[4:0];
-                        cmd_op_mt <= host_wdata[7];
-                        arg_idx   <= 4'd0;
-                        n_args    = cmd_arg_count(host_wdata[4:0]);
-                        arg_total <= n_args;
+                        fdc_seen_cmd <= 1'b1;
+                        cmd_op5      <= host_wdata[4:0];
+                        cmd_op_mt    <= host_wdata[7];
+                        arg_idx      <= 4'd0;
+                        n_args       = cmd_arg_count(host_wdata[4:0]);
+                        arg_total    <= n_args;
                         // Any command write (including SENSE INTERRUPT STATUS) drops INTRQ
-                        intrq     <= 1'b0;
+                        intrq        <= 1'b0;
                         if (n_args == 4'd0)
                             state <= ST_CMD_DISPATCH;
                         else
@@ -559,17 +621,22 @@ module i8272_fdc #(
                     logic [4:0] s_cnt;
                     logic       t0_s10;
                     logic       t40_key;
+                    logic       fs2k_en;
+                    logic       cyl_match;
                     logic       drv_wp;
 
-                    us      = cmd_args[0][1:0];
-                    hd      = cmd_args[0][2];
-                    drv_ok  = !us[1] && mounted[us[0]];
-                    c_cnt   = us[0] ? drv_cyls[1]       : drv_cyls[0];
-                    h_cnt   = us[0] ? drv_heads[1]      : drv_heads[0];
-                    t0_s10  = us[0] ? drv_trk0_spt10[1] : drv_trk0_spt10[0];
-                    t40_key = us[0] ? drv_trk40_key[1]  : drv_trk40_key[0];
-                    s_cnt   = us[0] ? drv_spt[1]        : drv_spt[0];
-                    drv_wp  = !us[1] && wp[us[0]];
+                    us        = cmd_args[0][1:0];
+                    hd        = cmd_args[0][2];
+                    drv_ok    = !us[1] && mounted[us[0]];
+                    c_cnt     = us[0] ? drv_cyls[1]       : drv_cyls[0];
+                    h_cnt     = us[0] ? drv_heads[1]      : drv_heads[0];
+                    t0_s10    = us[0] ? drv_trk0_spt10[1] : drv_trk0_spt10[0];
+                    t40_key   = us[0] ? drv_trk40_key[1]  : drv_trk40_key[0];
+                    fs2k_en   = us[0] ? drv_fs2k[1]       : drv_fs2k[0];
+                    s_cnt     = us[0] ? drv_spt[1]        : drv_spt[0];
+                    drv_wp    = !us[1] && wp[us[0]];
+                    cyl_match = (cmd_args[1] == pcn[us]) ||
+                                ((c_cnt == 8'd40) && !pcn[us][0] && ({1'b0, pcn[us][7:1]} == cmd_args[1]));
 
                     case (cmd_op5)
                         // SPECIFY (0x03)
@@ -643,9 +710,11 @@ module i8272_fdc #(
 
                         // READ ID (0x0A)
                         5'h0A: begin
-                            logic on_t40_key;
+                            logic       on_t40_key;
+                            logic [7:0] eff_c;
+                            eff_c      = (fs2k_en && !pcn[us][0] && (pcn[us] >= 8'd2)) ? {1'b0, pcn[us][7:1]} : pcn[us];
                             on_t40_key = t40_key && (pcn[us] == 8'd40);
-                            if (!drv_ok || (!on_t40_key && (pcn[us] >= c_cnt)) || ({1'b0, hd} >= h_cnt)) begin
+                            if (!drv_ok || (!on_t40_key && (eff_c >= c_cnt)) || ({1'b0, hd} >= h_cnt)) begin
                                 res_bytes[0] <= {2'b01, 3'b000, hd, us};
                                 res_bytes[1] <= 8'h05; // ND | MA
                                 res_bytes[2] <= 8'h00;
@@ -654,10 +723,12 @@ module i8272_fdc #(
                                 res_bytes[1] <= 8'h00;
                                 res_bytes[2] <= 8'h00;
                             end
-                            res_bytes[3] <= pcn[us];
+                            res_bytes[3] <= eff_c;
                             res_bytes[4] <= {7'd0, hd};
-                            res_bytes[5] <= on_t40_key ? 8'h90 : 8'd1;
-                            res_bytes[6] <= 8'd2;
+                            res_bytes[5] <= fs2k_en ? (((eff_c == 8'd0) && !hd) ? 8'd1 : 8'd101)
+                                                    : (on_t40_key ? 8'h90 : 8'd1);
+                            res_bytes[6] <= fs2k_en ? (((eff_c == 8'd0) && !hd) ? 8'd2 : 8'd3)
+                                                    : 8'd2;
                             res_idx      <= 3'd0;
                             res_total    <= 3'd7;
                             id_delay_cnt <= 16'(ID_DELAY_CLKS);
@@ -675,6 +746,8 @@ module i8272_fdc #(
                             cur_n      <= cmd_args[4];
                             cur_eot    <= cmd_args[5];
                             tc_latched <= 1'b0;
+                            sub_blk    <= 1'b0;
+                            eot_is_nd  <= 1'b0;
                             case (cmd_args[4])
                                 8'd0:    sec_len <= 10'd128;
                                 8'd1:    sec_len <= 10'd256;
@@ -693,12 +766,12 @@ module i8272_fdc #(
                                 res_total    <= 3'd7;
                                 id_delay_cnt <= 16'(ID_DELAY_CLKS);
                                 state        <= ST_ID_WAIT;
-                            end else if ((cmd_args[1] != pcn[us]) ||
+                            end else if (!cyl_match ||
                                          !is_sec_valid(cmd_args[1], cmd_args[2], cmd_args[3],
-                                                       c_cnt, h_cnt, s_cnt, t0_s10, t40_key)) begin
+                                                       c_cnt, h_cnt, s_cnt, t0_s10, t40_key, fs2k_en)) begin
                                 res_bytes[0] <= {2'b01, 3'b000, hd, us};
                                 res_bytes[1] <= 8'h04; // ND
-                                res_bytes[2] <= (cmd_args[1] != pcn[us]) ? 8'h10 : 8'h00; // WC
+                                res_bytes[2] <= (!cyl_match) ? 8'h10 : 8'h00; // WC
                                 res_bytes[3] <= cmd_args[1];
                                 res_bytes[4] <= cmd_args[2];
                                 res_bytes[5] <= cmd_args[3];
@@ -724,6 +797,8 @@ module i8272_fdc #(
                             cur_eot      <= cmd_args[5];
                             is_format_wr <= 1'b0;
                             tc_latched   <= 1'b0;
+                            sub_blk      <= 1'b0;
+                            eot_is_nd    <= 1'b0;
                             byte_idx     <= 10'd0;
                             case (cmd_args[4])
                                 8'd0:    sec_len <= 10'd128;
@@ -755,12 +830,12 @@ module i8272_fdc #(
                                 res_total    <= 3'd7;
                                 id_delay_cnt <= 16'(ID_DELAY_CLKS);
                                 state        <= ST_ID_WAIT;
-                            end else if ((cmd_args[1] != pcn[us]) ||
+                            end else if (!cyl_match ||
                                          !is_sec_valid(cmd_args[1], cmd_args[2], cmd_args[3],
-                                                       c_cnt, h_cnt, s_cnt, t0_s10, t40_key)) begin
+                                                       c_cnt, h_cnt, s_cnt, t0_s10, t40_key, fs2k_en)) begin
                                 res_bytes[0] <= {2'b01, 3'b000, hd, us};
                                 res_bytes[1] <= 8'h04; // ND
-                                res_bytes[2] <= (cmd_args[1] != pcn[us]) ? 8'h10 : 8'h00;
+                                res_bytes[2] <= (!cyl_match) ? 8'h10 : 8'h00;
                                 res_bytes[3] <= cmd_args[1];
                                 res_bytes[4] <= cmd_args[2];
                                 res_bytes[5] <= cmd_args[3];
@@ -856,10 +931,11 @@ module i8272_fdc #(
                         res_idx      <= 3'd0;
                         res_total    <= 3'd7;
                         tc_latched   <= 1'b0;
+                        sub_blk      <= 1'b0;
                         intrq        <= 1'b1;
                         state        <= ST_RESULT;
                     end else begin
-                        active_lba  <= calc_lba;
+                        active_lba  <= calc_lba + {31'd0, sub_blk};
                         sd_rd       <= cur_us[0] ? 2'b10 : 2'b01;
                         sd_ack_seen <= 1'b0;
                         state       <= ST_SD_RD_WAIT;
@@ -884,6 +960,7 @@ module i8272_fdc #(
                             res_idx      <= 3'd0;
                             res_total    <= 3'd7;
                             tc_latched   <= 1'b0;
+                            sub_blk      <= 1'b0;
                             intrq        <= 1'b1;
                             state        <= ST_RESULT;
                         end else begin
@@ -906,6 +983,7 @@ module i8272_fdc #(
                         res_idx      <= 3'd0;
                         res_total    <= 3'd7;
                         tc_latched   <= 1'b0;
+                        sub_blk      <= 1'b0;
                         intrq        <= 1'b1;
                         state        <= ST_RESULT;
                     end else begin
@@ -925,13 +1003,18 @@ module i8272_fdc #(
                         hit_tc    = tc_latched || tc_pulse;
                         last_byte = ((byte_idx + 10'd1) >= sec_len);
 
-                        if (hit_tc || last_byte) begin
+                        if (!hit_tc && last_byte && (cur_n == 8'd3) && !sub_blk) begin
+                            // Fetch 2nd 512-byte half of a 1024-byte (N=3) sector
+                            sub_blk <= 1'b1;
+                            state   <= ST_SD_RD_REQ;
+                        end else if (hit_tc || last_byte) begin
                             // Advance C/H/R at end of sector (matching i8272A / MAME upd765.cpp:
                             // increment R whenever R != EOT, even when R > EOT, and wrap on R == EOT)
                             logic [7:0] next_c, next_h, next_r;
                             logic       hit_eot_no_tc;
                             logic       next_valid;
                             hit_eot_no_tc = 1'b0;
+                            sub_blk      <= 1'b0;
 
                             if (cur_r != cur_eot) begin
                                 next_c = cur_c;
@@ -964,7 +1047,8 @@ module i8272_fdc #(
                                 cur_us[0] ? drv_heads[1]      : drv_heads[0],
                                 cur_us[0] ? drv_spt[1]        : drv_spt[0],
                                 cur_us[0] ? drv_trk0_spt10[1] : drv_trk0_spt10[0],
-                                cur_us[0] ? drv_trk40_key[1]  : drv_trk40_key[0]
+                                cur_us[0] ? drv_trk40_key[1]  : drv_trk40_key[0],
+                                cur_us[0] ? drv_fs2k[1]       : drv_fs2k[0]
                             );
 
                             if (hit_tc) begin
@@ -983,20 +1067,15 @@ module i8272_fdc #(
                             end else if (hit_eot_no_tc) begin
                                 // Give host DMA0/BIOS a short window (~50 us) to pulse async FLDTC*
                                 // after the last byte of the EOT sector before reporting EN error.
+                                eot_is_nd    <= 1'b0;
                                 id_delay_cnt <= 16'(ID_DELAY_CLKS);
                                 state        <= ST_EXEC_RD_EOT_WAIT;
                             end else if (!next_valid) begin
-                                res_bytes[0] <= {2'b01, 3'b000, cur_hd, cur_us};
-                                res_bytes[1] <= 8'h04; // ND
-                                res_bytes[2] <= 8'h00;
-                                res_bytes[3] <= next_c;
-                                res_bytes[4] <= next_h;
-                                res_bytes[5] <= next_r;
-                                res_bytes[6] <= cur_n;
-                                res_idx      <= 3'd0;
-                                res_total    <= 3'd7;
+                                // Give host DMA0/BIOS ~50 us to pulse async FLDTC* (e.g., R=105 with EOT=5)
+                                // before reporting ND error.
+                                eot_is_nd    <= 1'b1;
                                 id_delay_cnt <= 16'(ID_DELAY_CLKS);
-                                state        <= ST_ID_WAIT;
+                                state        <= ST_EXEC_RD_EOT_WAIT;
                             end else begin
                                 // Multi-sector read: fetch next sector
                                 state <= ST_SD_RD_REQ;
@@ -1008,7 +1087,8 @@ module i8272_fdc #(
                     end else if (tc_latched || tc_pulse) begin
                         // Asynchronous TC (Tandy 2000 FLDTC* asserted between DMA transfers)
                         logic [7:0] next_c, next_h, next_r;
-                        if (byte_idx == 10'd0) begin
+                        sub_blk <= 1'b0;
+                        if ((byte_idx == 10'd0) && !sub_blk) begin
                             next_c = cur_c;
                             next_h = cur_h;
                             next_r = cur_r;
@@ -1049,9 +1129,15 @@ module i8272_fdc #(
                 ST_EXEC_RD_EOT_WAIT: begin
                     if (tc_latched || tc_pulse) begin
                         logic [7:0] next_c, next_h, next_r;
-                        next_c       = cur_c + 8'd1;
-                        next_h       = cmd_mt ? 8'd0 : cur_h;
-                        next_r       = 8'd1;
+                        if (eot_is_nd) begin
+                            next_c = cur_c;
+                            next_h = cur_h;
+                            next_r = cur_r;
+                        end else begin
+                            next_c = cur_c + 8'd1;
+                            next_h = cmd_mt ? 8'd0 : cur_h;
+                            next_r = 8'd1;
+                        end
                         cur_c        <= next_c;
                         cur_h        <= next_h;
                         cur_r        <= next_r;
@@ -1066,11 +1152,12 @@ module i8272_fdc #(
                         res_total    <= 3'd7;
                         id_delay_cnt <= 16'd0;
                         tc_latched   <= 1'b0;
+                        eot_is_nd    <= 1'b0;
                         intrq        <= 1'b1;
                         state        <= ST_RESULT;
                     end else if (id_delay_cnt <= 16'd1) begin
                         res_bytes[0] <= {2'b01, 3'b000, cur_hd, cur_us};
-                        res_bytes[1] <= 8'h80; // EN (End of Cylinder without TC)
+                        res_bytes[1] <= eot_is_nd ? 8'h04 : 8'h80; // ND or EN (without TC)
                         res_bytes[2] <= 8'h00;
                         res_bytes[3] <= cur_c;
                         res_bytes[4] <= cur_h;
@@ -1079,6 +1166,7 @@ module i8272_fdc #(
                         res_idx      <= 3'd0;
                         res_total    <= 3'd7;
                         id_delay_cnt <= 16'd0;
+                        eot_is_nd    <= 1'b0;
                         intrq        <= 1'b1;
                         state        <= ST_RESULT;
                     end else begin
@@ -1242,7 +1330,8 @@ module i8272_fdc #(
                                 cur_us[0] ? drv_heads[1]      : drv_heads[0],
                                 cur_us[0] ? drv_spt[1]        : drv_spt[0],
                                 cur_us[0] ? drv_trk0_spt10[1] : drv_trk0_spt10[0],
-                                cur_us[0] ? drv_trk40_key[1]  : drv_trk40_key[0]
+                                cur_us[0] ? drv_trk40_key[1]  : drv_trk40_key[0],
+                                cur_us[0] ? drv_fs2k[1]       : drv_fs2k[0]
                             );
 
                             if (tc_latched || hit_eot_no_tc) begin

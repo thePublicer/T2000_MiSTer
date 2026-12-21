@@ -155,11 +155,12 @@ bool decode_imd_to_raw(const std::vector<uint8_t> &imd, std::vector<uint8_t> &ra
     pos++; // skip 0x1A terminator
 
     struct SectorRec {
-        uint8_t cyl, head, sec;
+        uint8_t phys_cyl, log_cyl, head, sec, stype;
         std::vector<uint8_t> data;
     };
     std::vector<SectorRec> sectors;
     int max_cyl = 0, max_head = 0, max_spt = 0;
+    bool is_fs2k = false;
 
     while (pos + 5 <= imd.size()) {
         uint8_t cyl       = imd[pos + 1];
@@ -177,12 +178,18 @@ bool decode_imd_to_raw(const std::vector<uint8_t> &imd, std::vector<uint8_t> &ra
         std::vector<uint8_t> smap(imd.begin() + static_cast<ptrdiff_t>(pos),
                                   imd.begin() + static_cast<ptrdiff_t>(pos + nsec));
         pos += nsec;
+        std::vector<uint8_t> cmap(nsec, cyl);
         if (has_cmap) {
             if (pos + nsec > imd.size()) break;
+            cmap.assign(imd.begin() + static_cast<ptrdiff_t>(pos),
+                        imd.begin() + static_cast<ptrdiff_t>(pos + nsec));
             pos += nsec;
         }
+        std::vector<uint8_t> hmap(nsec, head);
         if (has_hmap) {
             if (pos + nsec > imd.size()) break;
+            hmap.assign(imd.begin() + static_cast<ptrdiff_t>(pos),
+                        imd.begin() + static_cast<ptrdiff_t>(pos + nsec));
             pos += nsec;
         }
 
@@ -209,8 +216,45 @@ bool decode_imd_to_raw(const std::vector<uint8_t> &imd, std::vector<uint8_t> &ra
             } else {
                 break;
             }
-            sectors.push_back({cyl, head, smap[i], std::move(buf)});
+            if (buf.size() == 1024 && smap[i] >= 101 && smap[i] <= 105) {
+                is_fs2k = true;
+            }
+            sectors.push_back({cyl, cmap[i], hmap[i], smap[i], stype, std::move(buf)});
         }
+    }
+
+    if (is_fs2k) {
+        // Canonical 400 KB linear layout for MS Flight Simulator 2.12 (80 tracks x 10 x 512 B):
+        //   Track (0,0): LBAs 0..7 = R 1..8 (512 B each)
+        //   Tracks 1..79: LBAs track_idx*10 + (R-101)*2 (1024 B = 2 blocks each)
+        raw.assign(409600ULL, 0xF6);
+        std::vector<int> slot_prio(800, 0);
+        for (const auto &s : sectors) {
+            int prio = 0;
+            bool clean = (s.stype == 1 || s.stype == 2);
+            bool centered = (s.phys_cyl == static_cast<uint8_t>(s.log_cyl * 2)) || (s.phys_cyl == s.log_cyl);
+            if (clean && centered) prio = 3;
+            else if (clean)        prio = 2;
+            else if (s.stype != 0) prio = 1;
+            else continue;
+
+            if (s.log_cyl == 0 && s.head == 0 && s.sec >= 1 && s.sec <= 8 && s.data.size() == 512) {
+                size_t lba = static_cast<size_t>(s.sec - 1);
+                if (prio > slot_prio[lba]) {
+                    std::copy_n(s.data.begin(), 512, raw.begin() + static_cast<ptrdiff_t>(lba * 512ULL));
+                    slot_prio[lba] = prio;
+                }
+            } else if (s.log_cyl < 40 && s.head < 2 && s.sec >= 101 && s.sec <= 105 && s.data.size() == 1024) {
+                size_t lba = (static_cast<size_t>(s.log_cyl) * 2ULL + static_cast<size_t>(s.head)) * 10ULL +
+                             static_cast<size_t>(s.sec - 101) * 2ULL;
+                if (lba + 1 < 800 && prio > slot_prio[lba]) {
+                    std::copy_n(s.data.begin(), 1024, raw.begin() + static_cast<ptrdiff_t>(lba * 512ULL));
+                    slot_prio[lba]     = prio;
+                    slot_prio[lba + 1] = prio;
+                }
+            }
+        }
+        return true;
     }
 
     int cyls  = (max_cyl >= 44) ? 80 : 40;
@@ -221,8 +265,8 @@ bool decode_imd_to_raw(const std::vector<uint8_t> &imd, std::vector<uint8_t> &ra
     raw.assign(total_secs * 512ULL, 0xF6);
 
     for (const auto &s : sectors) {
-        if (s.sec == 0 || s.cyl >= cyls || s.head >= heads || s.sec > spt) continue;
-        size_t lba = (static_cast<size_t>(s.cyl) * static_cast<size_t>(heads) + static_cast<size_t>(s.head)) *
+        if (s.sec == 0 || s.phys_cyl >= cyls || s.head >= heads || s.sec > spt) continue;
+        size_t lba = (static_cast<size_t>(s.phys_cyl) * static_cast<size_t>(heads) + static_cast<size_t>(s.head)) *
                      static_cast<size_t>(spt) + static_cast<size_t>(s.sec - 1);
         size_t dst = lba * 512ULL;
         if (dst < raw.size()) {
@@ -693,6 +737,7 @@ void print_usage(const char *prog) {
         << "  --shot-frames <f1,f2,...> Save intermediate frames as <base>_f<N>.png\n"
         << "  --keys <f:tok,...>        Inject timed PS/2 keystrokes (e.g. 30:a,40:enter)\n"
         << "  --mouse <f:dx:dy:b,...>   Inject timed PS/2 mouse events (b: 1=L, 2=R, 4=M)\n"
+        << "  --swap-fdd0 <f:path[:ro]> Swap Floppy A: image at frame f (optional :ro)\n"
         << "  --wav <out.wav>           Record stereo 16-bit PCM audio to WAV\n"
         << "  --trace <out.vcd>         Write VCD waveform trace (requires TRACE=1 build)\n"
         << "  --log-io                  Log all I/O accesses\n"
@@ -743,6 +788,10 @@ int main(int argc, char **argv) {
     std::vector<ScriptKeyEvent> script_keys;
     std::vector<ScriptMouseEvent> script_mouse;
     std::vector<int> shot_frames;
+    int swap_fdd0_frame = -1;
+    std::string swap_fdd0_path;
+    bool swap_fdd0_ro = false;
+    bool swap_fdd0_done = false;
 
     bool log_io = false;
     bool log_fdc = false;
@@ -820,6 +869,20 @@ int main(int argc, char **argv) {
             if (!parse_script_keys(need_val("--keys"), script_keys)) return 1;
         } else if (arg == "--mouse") {
             if (!parse_script_mouse(need_val("--mouse"), script_mouse)) return 1;
+        } else if (arg == "--swap-fdd0") {
+            std::string spec = need_val("--swap-fdd0");
+            size_t colon = spec.find(':');
+            if (colon == std::string::npos || colon == 0 || colon + 1 >= spec.size()) {
+                std::cerr << "Error: invalid --swap-fdd0 entry '" << spec << "' (expected <frame>:<path>[:ro])\n";
+                return 1;
+            }
+            swap_fdd0_frame = std::atoi(spec.substr(0, colon).c_str());
+            swap_fdd0_path  = spec.substr(colon + 1);
+            if (swap_fdd0_path.size() > 3 &&
+                swap_fdd0_path.compare(swap_fdd0_path.size() - 3, 3, ":ro") == 0) {
+                swap_fdd0_ro = true;
+                swap_fdd0_path.resize(swap_fdd0_path.size() - 3);
+            }
         } else if (arg == "--wav") {
             wav_path = need_val("--wav");
         } else if (arg == "--trace") {
@@ -1385,6 +1448,19 @@ int main(int argc, char **argv) {
             ps2_mouse_reg = toggle | (dy_u << 16) | (dx_u << 8) | (sy << 5) | (sx << 4) | (ev.btns & 7U);
             dut->ps2_mouse = ps2_mouse_reg;
             last_script_mouse_cyc = cycles;
+        }
+
+        // Scripted Floppy A: swap (works in headless and GUI modes)
+        if (!swap_fdd0_done && swap_fdd0_frame >= 0 && frames >= swap_fdd0_frame) {
+            swap_fdd0_done = true;
+            std::string msg;
+            if (!drives[0].load(swap_fdd0_path, swap_fdd0_ro, msg)) {
+                std::cerr << "Error: --swap-fdd0 failed: " << msg << "\n";
+                break;
+            }
+            pulse_mount(0);
+            std::cout << "[frame " << frames << "] FDA swapped: " << msg
+                      << (swap_fdd0_ro ? " [RO]" : "") << "\n";
         }
 
         tick();
