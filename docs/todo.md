@@ -44,7 +44,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 
 - [ ] Run end-to-end tests of `HFORMAT /S /B` on blank 10 MB and 20 MB WD1010 images, direct boot from Drive C:, `CHKDSK C:`, and write-back persistence.
 - [ ] Verify WD1010 DMA channel 3 (`hdc_bdrq` → `busdmarq[3]`) transfers and multi-sector reads/writes across head and cylinder boundaries (including `reg_seccnt == 0` → 256 sectors).
-- [x] Second hard disk (Drive 1, `SDH=0x28`): OSD `Mount Hard Disk D:` / simulator `--hdd2`, with its own geometry and write-protect. `HFORMAT D:` and file copies verified in MS-DOS 2.11. The ~41M-cycle `0x027E` poll when only Drive 0 is mounted is `IO.SYS`'s own timeout (16 x 65,536 polls for `DRDY`+`SC`), so it is left as is.
+- [x] Second hard disk (Drive 1, `SDH=0x28`): OSD `Mount Hard Disk D:` / simulator `--hdd2`, with its own geometry and write-protect. `HFORMAT D:` and file copies verified in MS-DOS 2.11. 20 MB images need `HFORMAT C:/P` with 615 cylinders (full size verified in 2.11.02 and 2.11.03); plain `HFORMAT` always formats 10 MB. The ~41M-cycle `0x027E` poll when only Drive 0 is mounted is `IO.SYS`'s own timeout (16 x 65,536 polls for `DRDY`+`SC`), so it is left as is.
 - [ ] Evaluate support for additional WD1010 drive geometries beyond 10 MB (`306 × 4 × 17`) and 20 MB (`615 × 4 × 17`).
 - [ ] Verify floppy write and format (`FORMAT TRACK`) operations along with `.IMD` / raw `.IMG` write-back workflows.
 
