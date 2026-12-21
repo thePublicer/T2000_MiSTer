@@ -1069,6 +1069,17 @@ static std::vector<uint8_t> build_addr_bios() {
 // Test 26: double height/width rows and smooth scroll. Characters and glyphs are pseudo-random, and every pixel
 // is compared with a model of the screen. Row addresses are 27 rows of 80 characters from 1000h, listed
 // in a contiguous row table at 0100h or (from 0200h, attributes included) as a linked list from 2800h.
+// Test 27 uses the same model for programmed screen timing, page blank and Hi-Res graphics.
+struct Timing {                                     // In characters and lines, as the picture should come out
+    int chars, cols, hs_lead, hs_width, vs_width, vs_lead, rows, row_lines, lines;
+};
+static const Timing TIMINGS[] = {
+    {106, 80,  16, 8,  8, 32, 25, 16, 440},         // Normal
+    {101, 64,  12, 5,  3, 20, 30, 10, 340},
+    {160, 135, 14, 9,  5, 12, 20, 11, 260},
+    {106, 110, 16, 8,  8, 32, 25, 16, 440},         // Impossible: no horizontal blanking
+    {106, 80,  16, 8,  8, 32, 28, 16, 440},         // Impossible: more text than lines
+};
 struct RowCase {
     const char* name;
     uint8_t  dots;                                  // 8 or 10 per character
@@ -1077,6 +1088,9 @@ struct RowCase {
     uint16_t aux1, aux2;
     uint8_t  brk1, start, end, offset;              // R10h, R11h, R12h, R17h[6:1]
     uint8_t  cur_row, cur_col;
+    int      timing = 0;                            // Programmed
+    int      shows = 0;                             // Expected
+    bool     hires = false;
 };
 static const RowCase ROW_CASES[] = {
     {"row table, all sizes",          8, 0x02, 0x8180, 0, 0,           0xFE, 0xFE, 0xFE, 0,  2,  5},
@@ -1092,6 +1106,18 @@ static const RowCase ROW_CASES[] = {
     {"scroll the last row",           8, 0x02, 0x8100, 0, 0,           0xFE, 24,   25,   9,  24, 4},
     {"scroll offset 0",               8, 0x02, 0x8100, 0, 0,           0xFE, 3,    20,   0,  3,  4},
     {"scroll double height rows",     8, 0x02, 0x8180, 0, 0,           0xFE, 2,    11,   7,  2,  4},
+    // Test 27
+    {"blank rows 5 to 8",             8, 0x42, 0x8180, 0, 0,           0xFE, 5,    9,    3,  5,  4},
+    {"Hi-Res, blank rows 5 to 8",     8, 0x42, 0x8100, 0, 0,           0xFE, 5,    9,    0,  4,  4,  0, 0, true},
+    {"blank from row 20 down",        8, 0x42, 0x8100, 0, 0,           0xFE, 20,   0,    0,  2,  4},
+    {"blank all but rows 3 to 6",     8, 0x42, 0x8100, 0, 0,           0xFE, 7,    3,    0,  4,  4},
+    {"64 x 30 text",                  8, 0x02, 0x8180, 0, 0,           0xFE, 0xFE, 0xFE, 0,  29, 6,  1, 1},
+    {"64 x 30 sequential, scrolling", 8, 0x02, 0x8100, 0, 0,           6,    2,    30,   4,  9,  63, 1, 1},
+    {"64 column Hi-Res",              8, 0x02, 0x8100, 0, 0,           0xFE, 0xFE, 0xFE, 0,  4,  4,  1, 1, true},
+    {"135 x 20 text",                 8, 0x02, 0x1000, 0x6000, 0xC800, 3,    0xFE, 9,    0,  0,  134, 2, 2},
+    {"back to 80 x 25",               8, 0x02, 0x8180, 0, 0,           0xFE, 0xFE, 0xFE, 0,  2,  5},
+    {"no horizontal blank: ignored",  8, 0x02, 0x8180, 0, 0,           0xFE, 0xFE, 0xFE, 0,  2,  5,  3, 0},
+    {"too many rows: ignored",        8, 0x02, 0x8180, 0, 0,           0xFE, 0xFE, 0xFE, 0,  2,  5,  4, 0},
 };
 constexpr int ROW_CASE_COUNT = sizeof(ROW_CASES) / sizeof(ROW_CASES[0]);
 constexpr uint8_t ROW_SIZES[4] = {0, 1, 2, 3};      // Attributes of the rows at 0180h and 2800h, repeating
@@ -1100,11 +1126,16 @@ static uint16_t row_random(uint16_t v) { return static_cast<uint16_t>(v * 25173 
 struct RowMemory {                                  // What the ROM below leaves in memory
     std::vector<uint8_t> glyphs = std::vector<uint8_t>(4096);
     std::vector<uint8_t> cells  = std::vector<uint8_t>(0x4000);
+    std::vector<uint8_t> plane  = std::vector<uint8_t>(0x8000);
     std::vector<std::pair<uint16_t, uint16_t>> pointers; // Cell, value
     RowMemory() {
         uint16_t v = 0;
         for (auto& g : glyphs) { v = row_random(v); g = v >> 8; }
         for (auto& c : cells)  { v = row_random(v); c = v >> 8; }
+        for (size_t i = 0; i < plane.size(); i += 2) {
+            v = row_random(v);
+            plane[i] = v & 0xFF; plane[i + 1] = v >> 8;
+        }
         for (int n = 0; n < 27; n++) {
             const uint16_t text = 0x1000 + 80 * n, size = ROW_SIZES[n % 4] << 14;
             pointers.push_back({0x0100 + 2 * n, text});
@@ -1145,6 +1176,17 @@ static std::vector<uint8_t> build_row_bios() {
     bytes({0x26, 0x88, 0x25});                      // mov es:[di], ah
     bytes({0x26, 0xC6, 0x45, 0x01, 0x0B});          // mov byte es:[di+1], 0Bh (steady block cursor)
     bytes({0x83, 0xC7, 0x02, 0xE2, 0xEE});          // add di, 2; loop next
+    bytes({0x89, 0xC5});                            // Hi-Res plane 0: mov bp, ax
+    mov_dx_imm(rom, pc, 0x01A0); mov_ax_imm(rom, pc, 0x0001); out_dx_al(rom, pc);
+    mov_ax_imm(rom, pc, 0xE000); mov_es_ax(rom, pc);
+    mov_cx_imm(rom, pc, 0x4000);
+    bytes({0x31, 0xFF, 0x89, 0xE8});                // xor di, di; mov ax, bp
+    bytes({0xF7, 0xE3, 0x05}); emit16(rom, pc, 13849); // next: mul bx; add ax, 13849
+    bytes({0xAB, 0xE2, 0xF8});                      // stosw; loop next
+    mov_dx_imm(rom, pc, 0x01A0); mov_ax_imm(rom, pc, 0x0000); out_dx_al(rom, pc);
+    mov_ax_imm(rom, pc, 0x1800); mov_es_ax(rom, pc);
+    mov_dx_imm(rom, pc, 0x0100);
+    for (int i = 0; i < 8; i++) out8(0x0180 + 2 * i, (i & 1) ? 0x0F : 0x00); // Show plane 0 only
     for (auto& p : RowMemory().pointers) {
         for (int i = 0; i < 2; i++) {
             bytes({0x26, 0xC6, 0x06});              // mov byte es:[cell], byte
@@ -1170,8 +1212,14 @@ static std::vector<uint8_t> build_row_bios() {
         vpac(0x13, c.aux2 & 0xFF);  vpac(0x14, c.aux2 >> 8);
         vpac(0x10, c.brk1); vpac(0x11, c.start); vpac(0x12, c.end); vpac(0x17, c.offset << 1);
         vpac(0x18, c.cur_row); vpac(0x19, c.cur_col);
+        const Timing& t = TIMINGS[c.timing];
+        vpac(0x00, t.chars);    vpac(0x01, t.cols - 1);     vpac(0x02, t.hs_lead);
+        vpac(0x03, t.hs_width); vpac(0x04, t.vs_width);     vpac(0x05, t.vs_lead + 1);
+        vpac(0x07, t.rows - 1); vpac(0x08, (t.lines >> 8) << 5 | (t.row_lines - 1)); vpac(0x09, t.lines & 0xFF);
+        out8(0x01A0, c.hires ? 0x30 : 0x00);
         report_checkpoint(rom, pc, i + 1);
         next_frame();
+        if (c.timing) { next_frame(); next_frame(); } // Two whole frames, to measure the sync pulses
     }
     report_checkpoint(rom, pc, ROW_CASE_COUNT + 1);
     hlt(rom, pc);
@@ -1181,12 +1229,18 @@ static std::vector<uint8_t> build_row_bios() {
     return rom;
 }
 
-// The screen a RowCase should give: 400 lines of 80 * dots pixels
+// The screen a RowCase should give
 static std::vector<uint8_t> model_rows(const RowCase& c, const RowMemory& m) {
+    const Timing& t = TIMINGS[c.shows];
+    const size_t width = t.cols * c.dots, size_all = width * t.rows * t.row_lines;
     std::vector<uint8_t> out;
     uint16_t text = c.table & 0x3FFF, entry = text;
     int size = 0, area = 0, size_bits = 0;          // area: sequential screen in use
-    for (int row = 0; out.size() < 400u * 80 * c.dots; row++) {
+    bool blank = (c.ctl & 0x40) && c.end && c.start > c.end; // Carried over from the frame before
+    unsigned count = 0;                             // Hi-Res board's address counter, in bytes
+    for (int row = 0; out.size() < size_all; row++) {
+        if (row == c.end) blank = false;
+        else if (row == c.start) blank = (c.ctl & 0x40) != 0;
         const bool table = (c.table & 0x8000) && row < c.brk1;
         if (table) {
             const uint16_t v = m.cells[entry] | m.cells[entry + 1] << 8;
@@ -1201,22 +1255,27 @@ static std::vector<uint8_t> model_rows(const RowCase& c, const RowMemory& m) {
             else if (size_bits == 3) size = (row % 2) ? 2 : 3;
             else                     size = size_bits;
         }
-        const bool scrolls = (c.table & 0x8000) && c.offset;
+        const bool scrolls = (c.table & 0x8000) && c.offset && !(c.ctl & 0x40);
         const int first = (scrolls && row == c.start) ? c.offset : 0;
-        const int last  = (scrolls && row == c.end) ? c.offset : 16;
+        const int last  = (scrolls && row == c.end) ? c.offset : t.row_lines;
         const bool cursor = (row == c.cur_row) || (row == c.cur_row + 1 && size == 3 && !(c.ctl & 1));
         for (int line = first; line < last; line++) {
-            const int sl = size == 2 ? line / 2 : size == 3 ? 8 + line / 2 : line;
-            for (int x = 0; x < 80 * c.dots; x++) {
+            const int sl = size == 2 ? line / 2 : size == 3 ? t.row_lines / 2 + line / 2 : line;
+            for (int x = 0; x < int(width); x++) {
+                if (blank || c.hires) {
+                    out.push_back(!blank && (m.plane[(count + x / 8) & 0x7FFF] >> (7 - x % 8) & 1));
+                    continue;
+                }
                 const int dot = size ? x / 2 : x, col = dot / c.dots, bit = dot % c.dots;
                 const uint8_t g = m.glyphs[m.cells[(text + col) & 0x3FFF] * 16 + sl];
                 const bool on = bit < 8 ? (g >> (7 - bit)) & 1 : g >> 7; // Dots 9 and 10 repeat the first
                 out.push_back(on != (cursor && col == c.cur_col));
             }
+            if (!blank) count += t.cols;
         }
-        if (!table) text += size ? 40 : 80;
+        if (!table) text += size ? (t.cols + 1) / 2 : t.cols;
     }
-    out.resize(400u * 80 * c.dots);
+    out.resize(size_all);
     return out;
 }
 
@@ -2018,22 +2077,37 @@ int main(int argc, char** argv) {
     }
 
     // Test 26: double height/width rows, smooth scroll, and the time of the frame timer
+    // Test 27: programmed screen timing and page blank
     {
         const RowMemory mem;
         std::vector<std::vector<uint8_t>> shown(ROW_CASE_COUNT + 2);
         int cp = 0, line = -1, timer_line = -1;
-        bool in_line = false;
+        bool in_line = false, hs = false, vs = false;
+        Timing seen[ROW_CASE_COUNT + 2] = {}, now = {};  // Horizontal values in pixels
+        bool done[ROW_CASE_COUNT + 2] = {}, line_start = false;
+        int hs_age = 0, vs_age = 0;                 // Pixels and lines since sync began
+        dut->hires_board = 1;
         download(build_row_bios());
-        for (int cyc = 0; cyc < 25000000 && cp <= ROW_CASE_COUNT; cyc++) {
+        for (int cyc = 0; cyc < 50000000 && cp <= ROW_CASE_COUNT; cyc++) {
             tick();
             if (dut->ce_pix) {
                 if (dut->vga_vs) line = -1;
                 if (dut->vga_de && !in_line) line++;
                 in_line = dut->vga_de;
-                if (dut->vga_de && cp) shown[cp].push_back(dut->vga_g != 0);
+                hs_age++;
+                if (dut->vga_hs && !hs) { now.chars = hs_age; hs_age = 0; }
+                if (!dut->vga_hs && hs) now.hs_width = hs_age;
+                if (dut->vga_hblank == 0 && line_start) { now.hs_lead = hs_age; vs_age++; }
+                if (dut->vga_vs && !vs) { now.lines = vs_age; vs_age = 0; if (cp) seen[cp] = now; }
+                if (!dut->vga_vs && vs) now.vs_width = vs_age;
+                if (dut->vga_de && line == 0 && line_start) now.vs_lead = vs_age;
+                line_start = dut->vga_hblank;
+                hs = dut->vga_hs; vs = dut->vga_vs;
+                if (vs && cp && !shown[cp].empty()) done[cp] = true;
+                if (dut->vga_de && cp && !done[cp]) shown[cp].push_back(dut->vga_g != 0);
             }
             if (!dut->dbg_io_wr) continue;
-            if ((dut->dbg_bus_addr & 0xFFFF) == 0x0370) cp = dut->dbg_bus_data & 0xF;
+            if ((dut->dbg_bus_addr & 0xFFFF) == 0x0370) cp = dut->dbg_bus_data & 0x3F;
             if ((dut->dbg_bus_addr & 0xFFFF) == 0x0372) timer_line = line;
         }
         check("CRT9007 frame timer at line 368", timer_line == 368 || timer_line == 369, timer_line, 368);
@@ -2046,13 +2120,27 @@ int main(int argc, char** argv) {
             check((std::string("Rows: ") + c.name).c_str(), cp == ROW_CASE_COUNT + 1 && !bad, bad, 0);
             if (bad)
                 printf("    %zu of %zu pixels captured, first difference x=%zu y=%zu\n", got.size(), want.size(),
-                       first % (80 * c.dots), first / (80 * c.dots));
+                       first % (TIMINGS[c.shows].cols * c.dots), first / (TIMINGS[c.shows].cols * c.dots));
+        }
+        // Video leaves the CRT9212 and CRT9021 two characters after the CRT9007 asks for it
+        for (int i = 0; i < ROW_CASE_COUNT; i++) {
+            const RowCase& c = ROW_CASES[i];
+            if (!c.timing) continue;
+            const Timing& t = TIMINGS[c.shows];
+            const Timing& g = seen[i + 1];
+            const bool ok = g.chars == t.chars * c.dots && g.hs_width == t.hs_width * c.dots &&
+                            g.hs_lead == (t.hs_lead + 2) * c.dots && g.lines == t.lines &&
+                            g.vs_width == t.vs_width && g.vs_lead == t.vs_lead;
+            check((std::string("Sync: ") + c.name).c_str(), ok, g.chars, t.chars * c.dots);
+            if (!ok)
+                printf("    line %d, hsync %d lead %d; frame %d, vsync %d lead %d\n", g.chars, g.hs_width, g.hs_lead,
+                       g.lines, g.vs_width, g.vs_lead);
         }
     }
 
     delete dut;
     if (fails == 0) {
-        printf("\nALL 131 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 148 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);

@@ -163,8 +163,8 @@ inline uint16_t sdl_to_ps2_set2(SDL_Scancode sc) {
 class SdlFrontend {
 public:
     static constexpr uint64_t CLK_SYS_HZ = 56000000ULL;
-    static constexpr int TEX_MAX_W = 800;
-    static constexpr int TEX_MAX_H = 400;
+    static constexpr int TEX_MAX_W = 1350;
+    static constexpr int TEX_MAX_H = 1024;
 
     bool quit_requested = false;
     bool reset_requested = false;

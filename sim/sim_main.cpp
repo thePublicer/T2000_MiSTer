@@ -66,8 +66,8 @@ double sc_time_stamp() { return static_cast<double>(g_sim_time); }
 namespace {
 
 constexpr uint64_t CLK_SYS_HZ = 56000000ULL;
-constexpr int FB_MAX_W = 800;
-constexpr int FB_MAX_H = 400;
+constexpr int FB_MAX_W = 1350;  // 135 characters of 10 dots
+constexpr int FB_MAX_H = 1024;
 
 uint8_t to_bcd(int v) {
     if (v < 0) v = 0;
@@ -1151,7 +1151,7 @@ int main(int argc, char **argv) {
               << (hires_board ? "" : " | Hi-Res board: Removed")
               << " | Mode: " << (use_gui ? "SDL2 GUI" : "Headless") << "\n";
 
-    // Framebuffer capture (max 800x400 RGB24)
+    // Framebuffer capture (RGB24)
     std::vector<uint8_t> fb(static_cast<size_t>(FB_MAX_W) * FB_MAX_H * 3, 0);
     int cur_x = 0;
     int cur_y = 0;
@@ -1597,8 +1597,8 @@ int main(int argc, char **argv) {
 
             if (vs && !prev_vs) {
                 if (cur_y > 0 || max_line_w > 0) {
-                    active_w = (max_line_w > 680) ? 800 : 640;
-                    active_h = FB_MAX_H;
+                    active_w = std::max(1, std::min(max_line_w, FB_MAX_W));
+                    active_h = std::max(1, std::min(cur_y, FB_MAX_H));
                     frames++;
                     if (!screenshot_path.empty() && shot_frame_idx < shot_frames.size() &&
                         frames == shot_frames[shot_frame_idx]) {
