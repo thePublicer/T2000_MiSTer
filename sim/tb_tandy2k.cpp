@@ -18,9 +18,12 @@
 //   14. Bus timeout: ~100 us wait and an interrupt when no memory or port responds. TMOINT01 is
 //       a pulse, so the 8259A must report its default IR7 (vector 0x77) and set no ISR bit
 //
-//  The ROM reports through debug ports 0x0360-0x037E (unused PCS6* range, so they never time out)
+//   15. Boot ROM 02.00.00 display-page table: 896 KB entry added only when 896 KB is selected
+//
+//  The ROM reports through debug ports 0x0358-0x037E (unused PCS6* range, so they never time out)
 //============================================================================
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -497,6 +500,20 @@ static std::vector<uint8_t> build_test_bios() {
     timeout_probe(true,  true,  0x0400); // ...and write
     timeout_probe(true,  false, 0x0340); // Empty port inside PCS6*: no timeout
     timeout_probe(false, true,  0x1D00); // Fitted RAM: no timeout
+
+    // Boot ROM display-page table: port 0x0358 sets the bench's RAM size, port 0x035A reports ROM words
+    static const uint8_t page_table[20] = {0x03, 0x0C, 0x3F, 0xF8, 0xC3, 0x10, 0xC7, 0x10, 0xCB, 0x10,
+                                           0xCF, 0x10, 0xD3, 0x10, 0xD7, 0x10, 0x00, 0x00, 0x00, 0x00};
+    std::copy(page_table, page_table + 20, rom.begin() + 0x1F9A);
+    for (uint16_t sel : {5, 6, 0}) {
+        mov_ax_imm(rom, pc, sel);
+        mov_dx_imm(rom, pc, 0x0358); out_dx_ax(rom, pc);
+        if (sel == 0) break; // Back to the 128 KB the other tests use
+        for (uint16_t a : {0x1F9A, 0x1FA8, 0x1FAA, 0x1FAC}) {
+            emit8(rom, pc, 0x2E); emit8(rom, pc, 0xA1); emit16(rom, pc, a); // mov ax, cs:[a]
+            mov_dx_imm(rom, pc, 0x035A); out_dx_ax(rom, pc);
+        }
+    }
     report_checkpoint(rom, pc, 0x000B);
 
     // Test 11: CRT9007 R16h reset, R15h start, R18h/R19h cursor readback, 0x0174 status, text glyph scanout
@@ -720,6 +737,7 @@ int main(int argc, char** argv) {
     int      pix_x = 0, pix_y = 0;
     struct TimeoutProbe { int start, end; uint16_t data, irqs; };
     std::vector<TimeoutProbe> tmo;
+    std::vector<uint16_t> rom_words;
     bool     kbd_injected   = false;
     bool     mouse_injected = false;
     // Keyboard event script, injected during the video tests after checkpoint 0x000B
@@ -863,6 +881,10 @@ int main(int argc, char** argv) {
                 val_mouse_hdr = data;
             } else if (port == 0x0362) {
                 val_mouse_dxy = data;
+            } else if (port == 0x0358) {
+                dut->ram_size_sel = data & 7;
+            } else if (port == 0x035A) {
+                rom_words.push_back(data);
             } else if (port == 0x0368) {
                 tmo.push_back({cyc, 0, 0, 0});
             } else if (port == 0x036A && !tmo.empty()) {
@@ -940,6 +962,21 @@ int main(int argc, char** argv) {
     tmo_check("No timeout in PCS6* port range",       4, false, 0xFFFF, 4);
     tmo_check("No timeout in fitted RAM",             5, false, 0x5AA5, 4);
 
+    // The added words must also keep the ROM's even/odd byte checksums unchanged
+    const std::vector<uint16_t> rom_768 = {0x0C03, 0x10D7, 0x0000, 0x0000};
+    const std::vector<uint16_t> rom_896 = {0x0E03, 0x10D7, 0x10DB, 0xEE25};
+    const bool got8 = (rom_words.size() == 8);
+    check("Boot ROM page table unchanged at 768 KB",
+          got8 && std::equal(rom_768.begin(), rom_768.end(), rom_words.begin()), got8 ? rom_words[0] : 0, rom_768[0]);
+    check("Boot ROM page table extended at 896 KB",
+          got8 && std::equal(rom_896.begin(), rom_896.end(), rom_words.begin() + 4), got8 ? rom_words[6] : 0, rom_896[2]);
+    int sum_even = 0, sum_odd = 0;
+    for (size_t i = 0; got8 && i < 4; i++) {
+        sum_even += (rom_words[4 + i] & 0xFF) - (rom_words[i] & 0xFF);
+        sum_odd  += (rom_words[4 + i] >> 8) - (rom_words[i] >> 8);
+    }
+    check("Boot ROM checksum unchanged at 896 KB", got8 && !(sum_even & 0xFF) && !(sum_odd & 0xFF), sum_even & 0xFF, 0);
+
     // Every frame of a cell must show 'on' or 'off', and 'off' must appear exactly n_off times
     auto attr_check = [&](const char* name, int cell, int style, uint16_t on, uint16_t off, int n_off) {
         int bad = (static_cast<int>(attr_frames.size()) == ATTR_FRAMES) ? 0 : 1, offs = 0;
@@ -986,7 +1023,7 @@ int main(int argc, char** argv) {
 
     delete dut;
     if (fails == 0) {
-        printf("\nALL 45 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 48 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);

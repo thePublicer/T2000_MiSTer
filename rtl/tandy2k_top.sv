@@ -1008,6 +1008,41 @@ module tandy2k_top #(
         bios_q <= bios_rom[mem_addr[12:1]];
     end
 
+    // 896 KB support for boot ROM 02.00.00. It sizes and uses 896 KB, but its table of display pages
+    // (port 0x0101) ends at 768 KB, so the screen would show page 0xB8000 while DOS writes at 0xDEC00.
+    // With 896 KB selected, and only if the loaded ROM holds exactly this table, reads return:
+    //   0x1F9A: highest bank count 0x0C -> 0x0E
+    //   0x1FAA: new entry for 0x0E banks: page 0xD8000 (0xDB) and system control 0x10
+    //   0x1FAC: balance for the ROM's own even/odd checksums
+    localparam int ROM_TBL_LEN = 20;
+    localparam logic [12:0] ROM_TBL_ADDR = 13'h1F9A;
+    localparam logic [ROM_TBL_LEN*8-1:0] ROM_TBL = // First byte is the most significant
+        160'h030C_3FF8_C310_C710_CB10_CF10_D310_D710_0000_0000;
+    logic        rom_tbl_ok;
+    logic        bios_fix;
+    logic [15:0] bios_fix_word;
+
+    wire [12:0] rom_tbl_idx = ioctl_addr[12:0] - ROM_TBL_ADDR;
+
+    always_ff @(posedge clk_sys) begin
+        if (rom_downloading && ioctl_wr && (ioctl_addr[24:13] == 12'd0) &&
+            (rom_tbl_idx < 13'(ROM_TBL_LEN))) begin
+            rom_tbl_ok <= (rom_tbl_ok || (rom_tbl_idx == 13'd0)) &&
+                          (ioctl_dout == ROM_TBL[(ROM_TBL_LEN - 1 - int'(rom_tbl_idx)) * 8 +: 8]);
+        end
+
+        bios_fix      <= 1'b0;
+        bios_fix_word <= 16'h0000;
+        if (rom_tbl_ok && (ram_size_sel >= 3'd6)) begin
+            case ({mem_addr[12:1], 1'b0})
+                13'h1F9A: begin bios_fix <= 1'b1; bios_fix_word <= 16'h0E03; end
+                13'h1FAA: begin bios_fix <= 1'b1; bios_fix_word <= 16'h10DB; end
+                13'h1FAC: begin bios_fix <= 1'b1; bios_fix_word <= 16'hEE25; end
+                default: ;
+            endcase
+        end
+    end
+
     // =========================================================================
     // System RAM (Internal BRAM for simulation, or MiSTer DDR3 when USE_EXT_RAM=1)
     // =========================================================================
@@ -1113,7 +1148,7 @@ module tandy2k_top #(
         else if (sel_char_ram_r)
             mem_rdata = {8'hFF, char_ram_rdata};
         else if (sel_bios_rom_r)
-            mem_rdata = bios_q;
+            mem_rdata = bios_fix ? bios_fix_word : bios_q;
         else
             mem_rdata = 16'hFFFF;
     end
