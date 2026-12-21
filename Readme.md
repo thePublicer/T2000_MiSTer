@@ -101,7 +101,7 @@ tr -d '\000' < printer.txt | tr '\r' '\n' > listing.txt
 Requires `verilator` and `g++`. For the interactive SDL2 GUI simulator, install `libsdl2-dev` (and optionally `libpng-dev` and `pkg-config`):
 
 ```bash
-# Run the 107 automated full-system hardware regression tests
+# Run the 117 automated full-system hardware regression tests
 make -C sim test
 
 # Build the interactive SDL2 + Dear ImGui Verilator simulator

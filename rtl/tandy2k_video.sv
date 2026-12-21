@@ -168,7 +168,7 @@ module tandy2k_video (
 
     wire vpac_ie_vretrace = vpac_regs[26][6]; // R1Ah bit 6: IE_VERTICAL_RETRACE
     wire vpac_ie_frame    = vpac_regs[26][0]; // R1Ah bit 0: IE_FRAME_TIMER
-    wire [1:0] addr_mode  = vpac_regs[13][7:6]; // R0Dh[7:6]: 00=Seq, 10=Contiguous Row Table
+    wire [1:0] addr_mode  = vpac_regs[13][7:6]; // R0Dh[7:6]: 00=Seq, 01=Seq Roll, 10=Contiguous Row Table, 11=Linked List
     wire dma_disable      = vpac_regs[10][7];   // R0Ah[7]: DMA Disable
 
     assign table_start   = {vpac_regs[13][5:0], vpac_regs[12]};
@@ -329,12 +329,13 @@ module tandy2k_video (
 
     wire [3:0] char_dots_max = clkcnt ? 4'd7 : 4'd9;
 
-    // Row DMA fetch state (supports Sequential and Contiguous Row Table modes)
-    typedef enum logic [1:0] {
-        DMA_IDLE     = 2'd0,
-        DMA_TBL_LO   = 2'd1,
-        DMA_TBL_HI   = 2'd2,
-        DMA_ROW_DATA = 2'd3
+    // Row DMA fetch state
+    typedef enum logic [2:0] {
+        DMA_IDLE     = 3'd0,
+        DMA_SETUP    = 3'd1, // Work out the address for dma_row (no memory request)
+        DMA_TBL_LO   = 3'd2,
+        DMA_TBL_HI   = 3'd3,
+        DMA_ROW_DATA = 3'd4
     } dma_state_t;
 
     dma_state_t  dma_state;
@@ -342,8 +343,32 @@ module tandy2k_video (
     logic [13:0] dma_row_base;
     logic [13:0] dma_tbl_addr;
     logic [7:0]  dma_ptr_lo;
+    logic [4:0]  dma_row;           // Data row being fetched
+    logic [13:0] link_next;         // Linked list: address of the next data row's entry
 
-    assign vram_req = (dma_state != DMA_IDLE);
+    // Sequential breaks (R10h, R12h): from the given data row on, the screen continues sequentially at
+    // Auxiliary Address 1 or 2. Break 1 also ends a row table. R12h is a break only in the sequential
+    // modes; with a row table it is the end of the page blank / smooth scroll area.
+    wire row_table     = addr_mode[1];
+    wire past_break1   = ({3'd0, dma_row} >= vpac_regs[16]);
+    wire past_break2   = ({3'd0, dma_row} >= vpac_regs[18]) && !row_table;
+    wire use_break2    = past_break2 && (!past_break1 || (vpac_regs[18] >= vpac_regs[16]));
+    logic [13:0] seq_start;         // Address of the first row in this sequential area
+    logic [4:0]  seq_row;           // Rows since that first row
+    always_comb begin
+        if (use_break2) begin
+            seq_start = {vpac_regs[20][5:0], vpac_regs[19]};
+            seq_row   = dma_row - vpac_regs[18][4:0];
+        end else if (past_break1) begin
+            seq_start = {vpac_regs[15][5:0], vpac_regs[14]};
+            seq_row   = dma_row - vpac_regs[16][4:0];
+        end else begin
+            seq_start = table_start;
+            seq_row   = dma_row;
+        end
+    end
+
+    assign vram_req = (dma_state != DMA_IDLE) && (dma_state != DMA_SETUP);
     always_comb begin
         case (dma_state)
             DMA_TBL_LO: vram_addr = {vram_base, dma_tbl_addr};
@@ -449,6 +474,8 @@ module tandy2k_video (
             vpac_regs[1]   <= 8'd79;
             vpac_regs[7]   <= 8'd24;
             vpac_regs[8]   <= 8'd15;
+            vpac_regs[16]  <= 8'hFF; // No sequential breaks until programmed
+            vpac_regs[18]  <= 8'hFF;
             vpac_started   <= 1'b0;
             vpac_irq_pend  <= 1'b0;
             vpac_frame_tmr <= 1'b0;
@@ -467,6 +494,8 @@ module tandy2k_video (
             dma_row_base   <= 14'd0;
             dma_tbl_addr   <= 14'd0;
             dma_ptr_lo     <= 8'h00;
+            dma_row        <= 5'd0;
+            link_next      <= 14'd0;
 
             text_shift     <= 10'h000;
             attr_latch     <= 8'h00;
@@ -533,15 +562,29 @@ module tandy2k_video (
             // -----------------------------------------------------------------
             // Text Row Buffer DMA Fetch FSM (runs at full 56 MHz)
             // -----------------------------------------------------------------
-            if (dma_state != DMA_IDLE && vram_ack) begin
+            if (dma_state == DMA_SETUP) begin
+                dma_col <= 7'd0;
+                if (row_table && !past_break1) begin
+                    dma_state <= DMA_TBL_LO;
+                    if (!addr_mode[0])
+                        dma_tbl_addr <= table_start + {8'd0, dma_row, 1'b0};
+                    else
+                        dma_tbl_addr <= (dma_row == 5'd0) ? table_start : link_next;
+                end else begin
+                    dma_state    <= DMA_ROW_DATA;
+                    dma_row_base <= seq_start + ({9'd0, seq_row} * 14'd80);
+                end
+            end else if (dma_state != DMA_IDLE && vram_ack) begin
                 case (dma_state)
                     DMA_TBL_LO: begin
                         dma_ptr_lo <= vram_rdata[7:0];
                         dma_state  <= DMA_TBL_HI;
                     end
                     DMA_TBL_HI: begin
-                        dma_row_base <= {vram_rdata[5:0], dma_ptr_lo};
-                        dma_col      <= 7'd0;
+                        // Contiguous: this entry points to the row's characters. Linked list: it points
+                        // to the next row's entry, and this row's characters follow it.
+                        link_next    <= {vram_rdata[5:0], dma_ptr_lo};
+                        dma_row_base <= addr_mode[0] ? (dma_tbl_addr + 14'd2) : {vram_rdata[5:0], dma_ptr_lo};
                         dma_state    <= DMA_ROW_DATA;
                     end
                     DMA_ROW_DATA: begin
@@ -682,14 +725,8 @@ module tandy2k_video (
 
                             // Pre-fetch row 1 during row 0 display
                             if (vpac_started && !hires_en[1] && !dma_disable) begin
-                                dma_col <= 7'd0;
-                                if (addr_mode == 2'b10) begin
-                                    dma_state    <= DMA_TBL_LO;
-                                    dma_tbl_addr <= table_start + 14'd2;
-                                end else begin
-                                    dma_state    <= DMA_ROW_DATA;
-                                    dma_row_base <= table_start + 14'd80;
-                                end
+                                dma_state <= DMA_SETUP;
+                                dma_row   <= 5'd1;
                             end
                         end else begin
                             line_cnt <= line_cnt + 9'd1;
@@ -705,14 +742,8 @@ module tandy2k_video (
                             // Pre-fetch row 0 on the last blanking line (line 438 -> ready for line 0)
                             if (line_cnt == (TOTAL_LINES - 3)) begin
                                 if (vpac_started && !hires_en[1] && !dma_disable) begin
-                                    dma_col <= 7'd0;
-                                    if (addr_mode == 2'b10) begin
-                                        dma_state    <= DMA_TBL_LO;
-                                        dma_tbl_addr <= table_start;
-                                    end else begin
-                                        dma_state    <= DMA_ROW_DATA;
-                                        dma_row_base <= table_start;
-                                    end
+                                    dma_state <= DMA_SETUP;
+                                    dma_row   <= 5'd0;
                                 end
                             end
 
@@ -725,14 +756,8 @@ module tandy2k_video (
 
                                     // Pre-fetch next row (row_idx + 2) into the now-free row buffer
                                     if (vpac_started && !hires_en[1] && !dma_disable && (row_idx < 5'd23)) begin
-                                        dma_col <= 7'd0;
-                                        if (addr_mode == 2'b10) begin
-                                            dma_state    <= DMA_TBL_LO;
-                                            dma_tbl_addr <= table_start + {8'd0, (row_idx + 5'd2), 1'b0};
-                                        end else begin
-                                            dma_state    <= DMA_ROW_DATA;
-                                            dma_row_base <= table_start + ({9'd0, row_idx + 5'd2} * 14'd80);
-                                        end
+                                        dma_state <= DMA_SETUP;
+                                        dma_row   <= row_idx + 5'd2;
                                     end
                                 end else begin
                                     row_sl <= row_sl + 5'd1;

@@ -965,6 +965,107 @@ static std::vector<uint8_t> build_floppy_bios() {
     return rom;
 }
 
+// Test 25: CRT9007 video addressing. Each data row shows its number, as solid cells for 1 bits, in its first
+// and last 8 cells; the rest of the 16K video memory is solid, so a wrong address reads as a different number.
+//   1000h, 2000h, 0800h: 25 sequential rows each, numbered from 00h, 20h and 40h
+//   link_cell(n): 25 scattered linked list rows (2-cell pointer, 80 characters) numbered from 60h
+//   0100h: contiguous row table that lists the linked list rows' characters in reverse order
+struct AddrCase {
+    const char* name;
+    uint16_t table;                                 // Table Start with the address mode in bits 15:14
+    int brk1, brk2;                                 // Sequential breaks, -1 = register not written
+    uint8_t (*row)(int);                            // Expected number of each data row
+};
+static const AddrCase ADDR_CASES[] = {              // Auxiliary Address 1 is 2000h, 2 is 0800h
+    {"sequential, breaks unset",  0x1000, -1,  -1,   [](int r) -> uint8_t { return r; }},
+    {"sequential, two breaks",    0x1000, 3,   6,    [](int r) -> uint8_t { return r < 3 ? r : r < 6 ? 0x20 + r - 3 : 0x40 + r - 6; }},
+    {"sequential, breaks swapped", 0x1000, 24, 2,    [](int r) -> uint8_t { return r < 2 ? r : r < 24 ? 0x40 + r - 2 : 0x20; }},
+    {"sequential, break at row 0", 0x1000, 0,  0xFE, [](int r) -> uint8_t { return 0x20 + r; }},
+    {"roll, no breaks",           0x5000, 0xFE, 0xFE, [](int r) -> uint8_t { return r; }},
+    {"roll, two breaks",          0x5000, 3,   6,    [](int r) -> uint8_t { return r < 3 ? r : r < 6 ? 0x20 + r - 3 : 0x40 + r - 6; }},
+    {"row table, R12h is no break", 0x8100, 0xFE, 5, [](int r) -> uint8_t { return 0x60 + 24 - r; }},
+    {"row table, break 1",        0x8100, 20,  5,    [](int r) -> uint8_t { return r < 20 ? 0x60 + 24 - r : 0x20 + r - 20; }},
+    {"linked list",               0xE800, 0xFE, 5,   [](int r) -> uint8_t { return 0x60 + r; }},
+    {"linked list, break 1",      0xE800, 1,   5,    [](int r) -> uint8_t { return r < 1 ? 0x60 : 0x20 + r - 1; }},
+};
+constexpr int ADDR_CASE_COUNT = sizeof(ADDR_CASES) / sizeof(ADDR_CASES[0]);
+
+static std::vector<uint8_t> build_addr_bios() {
+    std::vector<uint8_t> rom(8192, 0xFF);
+    size_t pc = 0;
+    auto out8 = [&](uint16_t port, uint8_t v) {
+        mov_dx_imm(rom, pc, port); mov_ax_imm(rom, pc, v); out_dx_al(rom, pc);
+    };
+    auto bytes = [&](std::initializer_list<uint8_t> v) { for (uint8_t b : v) emit8(rom, pc, b); };
+    auto link_cell = [](int n) -> uint16_t { return n == 9 ? 0x3FE0 : 0x2800 + 0x60 * ((n * 7) % 25); }; // Row 9 wraps to 0
+    cli(rom, pc);
+    emit8(rom, pc, 0xFC);                           // cld
+    mov_ax_imm(rom, pc, 0x0000); mov_ss_ax(rom, pc); mov_sp_imm(rom, pc, 0x7000);
+    out8(0x012C, 0x00); out8(0x0101, 0xC3);
+    out8(0x0130, 0xFF); out8(0x012A, 0x00);         // Cursor off screen, start
+    out8(0x0188, 0x00); out8(0x018A, 0x0F);
+    out8(0x01A0, 0x00);
+    mov_ax_imm(rom, pc, 0xF800); mov_es_ax(rom, pc);
+    bytes({0x31, 0xFF});                            // xor di, di
+    for (uint16_t glyph : {0x0000, 0x00FF}) {       // Character 0 blank, 1 solid
+        mov_cx_imm(rom, pc, 16); mov_ax_imm(rom, pc, glyph);
+        bytes({0xF3, 0xAB});                        // rep stosw
+    }
+    mov_ax_imm(rom, pc, 0x1800); mov_es_ax(rom, pc);
+    bytes({0x31, 0xFF});
+    mov_cx_imm(rom, pc, 0x4000); mov_ax_imm(rom, pc, 0x0801);
+    bytes({0xF3, 0xAB});
+
+    bytes({0xEB, 0x25});                            // jmp over the row routine
+    const size_t draw = pc;                         // Draw AL at cell DI/2 and again 72 cells later
+    bytes({0xB2, 0x02});                            // mov dl, 2
+    bytes({0xB9, 0x08, 0x00});                      // pass: mov cx, 8
+    bytes({0xBB, 0x00, 0x08});                      // bit: mov bx, 0800h
+    bytes({0xD0, 0xC0, 0x80, 0xD3, 0x00});          // rol al, 1; adc bl, 0
+    bytes({0x26, 0x89, 0x1D, 0x83, 0xC7, 0x02});    // mov es:[di], bx; add di, 2
+    bytes({0x81, 0xE7, 0xFF, 0x7F, 0xE2, 0xEC});    // and di, 7FFFh; loop bit
+    bytes({0x81, 0xC7, 0x80, 0x00});                // add di, 128
+    bytes({0x81, 0xE7, 0xFF, 0x7F});                // and di, 7FFFh
+    bytes({0xFE, 0xCA, 0x75, 0xDD, 0xC3});          // dec dl; jnz pass; ret
+    rom[draw - 1] = static_cast<uint8_t>(pc - draw);
+    auto row = [&](uint16_t cell, uint8_t id) {
+        emit8(rom, pc, 0xBF); emit16(rom, pc, (cell & 0x3FFF) * 2);                  // mov di, imm
+        bytes({0xB0, id, 0xE8}); emit16(rom, pc, static_cast<uint16_t>(draw - (pc + 2))); // mov al, id; call draw
+    };
+    auto pointer = [&](uint16_t cell, uint16_t v) { // Low byte first, one byte per cell
+        for (int i = 0; i < 2; i++) {
+            bytes({0x26, 0xC7, 0x06});              // mov word es:[cell], byte
+            emit16(rom, pc, (cell + i) * 2); emit16(rom, pc, (v >> (8 * i)) & 0xFF);
+        }
+    };
+    for (int n = 0; n < 25; n++) {
+        row(0x1000 + 80 * n, n);
+        row(0x2000 + 80 * n, 0x20 + n);
+        row(0x0800 + 80 * n, 0x40 + n);
+        row(link_cell(n) + 2, 0x60 + n);
+        pointer(link_cell(n), n < 24 ? link_cell(n + 1) : 0x1000);
+        pointer(0x0100 + 2 * n, (link_cell(24 - n) + 2) & 0x3FFF);
+    }
+    out8(0x011C, 0x00); out8(0x011E, 0x20);         // Auxiliary Address 1
+    out8(0x0126, 0x00); out8(0x0128, 0x08);         // Auxiliary Address 2
+    auto next_frame = [&]() { emit_wait_vretrace(rom, pc, false); emit_wait_vretrace(rom, pc, true); };
+    next_frame();
+    for (int i = 0; i < ADDR_CASE_COUNT; i++) {
+        const AddrCase& c = ADDR_CASES[i];
+        out8(0x0118, c.table & 0xFF); out8(0x011A, c.table >> 8);
+        if (c.brk1 >= 0) out8(0x0120, c.brk1);
+        if (c.brk2 >= 0) out8(0x0124, c.brk2);
+        report_checkpoint(rom, pc, i + 1);
+        next_frame();
+    }
+    report_checkpoint(rom, pc, ADDR_CASE_COUNT + 1);
+    hlt(rom, pc);
+    if (pc > 0x1FF0) { printf("ERROR: addressing test ROM is too large\n"); exit(1); }
+    size_t rv = 0x1FF0;
+    emit8(rom, rv, 0xEA); emit16(rom, rv, 0x0000); emit16(rom, rv, 0xFE00);
+    return rom;
+}
+
 int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
     Vtandy2k_top* dut = new Vtandy2k_top;
@@ -1725,9 +1826,46 @@ int main(int argc, char** argv) {
     dut->reset = 0;
     run_floppy("Floppy ejected during reset", 0x20, 0x00, false);
 
+    // Test 25: CRT9007 addressing modes and sequential breaks
+    {
+        uint8_t shown[ADDR_CASE_COUNT + 2][25][2] = {};
+        int cp = 0, x = 0, y = 0;
+        download(build_addr_bios());
+        for (int cyc = 0; cyc < 20000000 && cp <= ADDR_CASE_COUNT; cyc++) {
+            tick();
+            if (dut->ce_pix && dut->vga_de) {
+                const int cell = x / 8;
+                if (y < 400 && y % 16 == 8 && x % 8 == 4 && (cell < 8 || cell >= 72)) {
+                    uint8_t& v = shown[cp][y / 16][cell >= 72];
+                    v = static_cast<uint8_t>(v << 1 | (dut->vga_g != 0));
+                }
+                x++;
+            } else if (dut->ce_pix && x) {
+                x = 0;
+                y++;
+            }
+            if (dut->dbg_io_wr && (dut->dbg_bus_addr & 0xFFFF) == 0x0370) {
+                cp = dut->dbg_bus_data & 0xF;
+                x = y = 0;
+            }
+        }
+        for (int i = 0; i < ADDR_CASE_COUNT; i++) {
+            const AddrCase& c = ADDR_CASES[i];
+            int good = 0;
+            for (int r = 0; r < 25; r++)
+                good += (shown[i + 1][r][0] == c.row(r) && shown[i + 1][r][1] == c.row(r));
+            check((std::string("CRT9007 ") + c.name).c_str(), cp == ADDR_CASE_COUNT + 1 && good == 25, good, 25);
+            if (good != 25) {
+                printf("    rows:");
+                for (int r = 0; r < 25; r++) printf(" %02X", shown[i + 1][r][0]);
+                printf("\n");
+            }
+        }
+    }
+
     delete dut;
     if (fails == 0) {
-        printf("\nALL 107 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 117 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);
