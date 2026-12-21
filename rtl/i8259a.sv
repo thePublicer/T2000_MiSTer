@@ -60,46 +60,51 @@ module i8259a (
     logic       poll_mode;      // OCW3 P bit
     logic       sfnm;           // ICW4 SFNM
 
-    // Priority resolver (finds highest-priority unmasked pending IRR bit
-    // that is strictly higher priority than any active ISR bit)
-    logic       pending;
-    logic [2:0] best_ir;
-    logic [7:0] best_mask;
-
-    always_comb begin
+    // Priority resolver: highest-priority unmasked request that is strictly higher priority than any
+    // active ISR bit. Returns {found, level}.
+    function automatic logic [3:0] resolve(input logic [7:0] req);
         logic       found;
         logic       blocked;
         logic [2:0] sel;
-        logic [7:0] smask;
+        logic [2:0] idx;
 
         found   = 1'b0;
         blocked = 1'b0;
         sel     = 3'd7;
-        smask   = 8'h00;
 
         for (int i = 0; i < 8; i++) begin
-            logic [2:0] idx;
             idx = prio_base + 3'(i);
             if (!found && !blocked) begin
                 if (isr[idx] && !sfnm) begin
                     blocked = 1'b1;
-                end else if (irr[idx] && !imr[idx]) begin
+                end else if (req[idx] && !imr[idx]) begin
                     found = 1'b1;
                     sel   = idx;
-                    smask = 8'h01 << idx;
                 end else if (isr[idx] && sfnm) begin
                     blocked = 1'b1;
                 end
             end
         end
+        return {found, sel};
+    endfunction
 
-        pending   = found;
-        best_ir   = sel;
-        best_mask = smask;
+    logic       pending;
+    logic [2:0] best_ir;
+    logic [7:0] best_mask;
+
+    always_comb begin
+        {pending, best_ir} = resolve(irr);
+        best_mask = pending ? (8'h01 << best_ir) : 8'h00;
     end
 
+    // An IR input must stay high until INTA. If every request has gone by then (a short pulse such as
+    // TMOINT01), the 8259A answers with a default IR7 and sets no ISR bit.
+    logic       live_found;
+    logic [2:0] live_ir;
+    always_comb {live_found, live_ir} = resolve(irr & ir);
+
     assign int_out = pending && (init_state == INIT_DONE);
-    assign vec_out = {vec_base, best_ir};
+    assign vec_out = {vec_base, live_found ? live_ir : 3'd7};
 
     // Combinational readback
     always_comb begin
@@ -131,8 +136,8 @@ module i8259a (
         end
     end
 
-    logic do_ack;
-    assign do_ack = inta || (cs_rd && poll_mode);
+    logic poll_ack;
+    assign poll_ack = cs_rd && poll_mode;
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
@@ -168,8 +173,16 @@ module i8259a (
             if (cs_rd && poll_mode)
                 poll_mode <= 1'b0;
 
-            // Interrupt acknowledge (from 80186 PCB INTA or OCW3 Poll read)
-            if (do_ack && pending) begin
+            // Interrupt acknowledge from the 80186 PCB: also drops unmasked requests that have gone
+            if (inta && pending) begin
+                if (!level_trig)
+                    irr <= (irr & (ir | imr) & ~(live_found ? (8'h01 << live_ir) : 8'h00)) | (ir & ~ir_prev);
+                if (!auto_eoi && live_found)
+                    isr[live_ir] <= 1'b1;
+            end
+
+            // OCW3 Poll read
+            if (poll_ack && pending) begin
                 if (!level_trig)
                     irr <= (irr & ~best_mask) | (ir & ~ir_prev);
                 if (!auto_eoi)

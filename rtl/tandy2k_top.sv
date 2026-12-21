@@ -439,7 +439,18 @@ module tandy2k_top #(
     logic io_ack_is_dma;
     logic [15:0] io_rdata_r;
 
-    wire io_start = io_active && !io_ack_r;
+    // Bus timeout (TMOINT01 -> PIC0 IR1), Service Manual 7.1.2.4: when nothing answers a CPU or DMA
+    // cycle, a ~100 us one-shot completes it and pulses TMOINT01. The pulse ends with the bus
+    // cycle, long before INTA, so the 8259A reports it as a default IR7 (vector 77h), not IR1.
+    // The 80186 chip selects ignore external ready, so I/O 0x0000-0x037F (PCS0*-PCS6*) and memory
+    // 0xF8000-0xFFFFF (UCS*) never time out.
+    localparam logic [12:0] BUS_TIMEOUT_CLKS = 13'd5600; // 100 us at 56 MHz
+    logic        io_timeout, mem_timeout;               // 1-clk pulses as the cycle is completed
+    logic        io_waiting;
+    logic [12:0] io_wait_cnt;
+    wire         io_unmapped = (io_waddr[15:7] >= 9'd7);
+
+    wire io_start = io_active && !io_ack_r && !io_waiting;
     wire io_rd_s  = io_start && !io_wr;
     wire io_wr_s  = io_start &&  io_wr;
 
@@ -451,11 +462,26 @@ module tandy2k_top #(
             io_ack_r      <= 1'b0;
             io_ack_is_dma <= 1'b0;
             io_rdata_r    <= 16'hFFFF;
+            io_waiting    <= 1'b0;
+            io_wait_cnt   <= 13'd0;
+            io_timeout    <= 1'b0;
         end else begin
-            io_ack_r      <= io_start;
-            io_ack_is_dma <= io_is_dma;
-            if (io_start)
-                io_rdata_r <= io_rdata_comb;
+            io_ack_r   <= io_start && !io_unmapped;
+            io_timeout <= 1'b0;
+            if (io_start) begin
+                io_ack_is_dma <= io_is_dma;
+                io_rdata_r    <= io_rdata_comb;
+                io_waiting    <= io_unmapped;
+                io_wait_cnt   <= BUS_TIMEOUT_CLKS;
+            end else if (io_waiting) begin
+                // The cycle holds the bus, so a DMA request arriving now waits for it
+                io_wait_cnt <= io_wait_cnt - 13'd1;
+                if (io_wait_cnt == 13'd1) begin
+                    io_waiting <= 1'b0;
+                    io_ack_r   <= 1'b1;
+                    io_timeout <= 1'b1;
+                end
+            end
         end
     end
 
@@ -790,7 +816,8 @@ module tandy2k_top #(
         .a0      (io_waddr[1]),
         .wdata   (io_wdata[7:0]),
         .rdata   (pic0_rdata),
-        .ir      ({1'b0, hdc_int, 1'b0, fdc_int, 1'b0, (uart_rxrdy || uart_txrdy), 2'b00}),
+        .ir      ({1'b0, hdc_int, 1'b0, fdc_int, 1'b0, (uart_rxrdy || uart_txrdy),
+                  (io_timeout || mem_timeout), 1'b0}),
         .int_out (pic0_int),
         .vec_out (pic0_vec),
         .inta    (pcb_ext_inta[0])
@@ -936,6 +963,7 @@ module tandy2k_top #(
     //   0xE0000 - 0xE7FFF       : Hi-Res VRAM 32 KB bank
     //   0xF8000 - 0xFBFFF       : 4 KB Character Generator RAM (low byte)
     //   0xFC000 - 0xFFFFF       : 8 KB BIOS ROM (mirrored 0xFC000 & 0xFE000)
+    //   Anything else           : no response -> bus timeout, reads 0xFFFF
     // =========================================================================
     logic [19:0] ram_sel_limit;
     logic [19:0] ram_limit;
@@ -1034,6 +1062,12 @@ module tandy2k_top #(
     assign hires_addr  = mem_addr[14:1];
     assign hires_wdata = mem_wdata;
 
+    // Video row fetches are CRT9007 bus cycles, which do not wait for ready and cannot time out
+    wire mem_unmapped = !sel_sys_ram && !sel_hires && !sel_char_ram && !sel_bios_rom &&
+                        (mem_grant != MEM_VID);
+    logic        mem_waiting;
+    logic [12:0] mem_wait_cnt;
+
     logic fast_ack_r;
     logic sel_char_ram_r;
     logic sel_bios_rom_r;
@@ -1042,11 +1076,25 @@ module tandy2k_top #(
             fast_ack_r     <= 1'b0;
             sel_char_ram_r <= 1'b0;
             sel_bios_rom_r <= 1'b0;
+            mem_waiting    <= 1'b0;
+            mem_wait_cnt   <= 13'd0;
+            mem_timeout    <= 1'b0;
         end else begin
-            fast_ack_r <= mem_req && !sel_sys_ram && !sel_hires && !fast_ack_r;
-            if (mem_req && !sel_sys_ram && !sel_hires && !fast_ack_r) begin
+            fast_ack_r  <= 1'b0;
+            mem_timeout <= 1'b0;
+            if (mem_waiting) begin
+                mem_wait_cnt <= mem_wait_cnt - 13'd1;
+                if (mem_wait_cnt == 13'd1) begin
+                    mem_waiting <= 1'b0;
+                    fast_ack_r  <= 1'b1;
+                    mem_timeout <= 1'b1;
+                end
+            end else if (mem_req && !sel_sys_ram && !sel_hires && !fast_ack_r) begin
                 sel_char_ram_r <= sel_char_ram;
                 sel_bios_rom_r <= sel_bios_rom;
+                fast_ack_r     <= !mem_unmapped;
+                mem_waiting    <= mem_unmapped;
+                mem_wait_cnt   <= BUS_TIMEOUT_CLKS;
             end
         end
     end

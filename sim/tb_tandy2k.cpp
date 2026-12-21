@@ -15,6 +15,10 @@
 //   11. IRGB color 8 (intensity only) is black, as on the CM-1 monitor
 //   12. Keyboard: CAPS/NUM LOCK alternate action, BREAK, and \ | ` ~ from the PC keys
 //   13. CRT9021 text attributes: underline, reverse, blank, blink, and the four cursor styles
+//   14. Bus timeout: ~100 us wait and an interrupt when no memory or port responds. TMOINT01 is
+//       a pulse, so the 8259A must report its default IR7 (vector 0x77) and set no ISR bit
+//
+//  The ROM reports through debug ports 0x0360-0x037E (unused PCS6* range, so they never time out)
 //============================================================================
 
 #include <cstdint>
@@ -56,16 +60,16 @@ static void iret      (std::vector<uint8_t>& b, size_t& p) { emit8(b, p, 0xCF); 
 static void mov_mem_ax(std::vector<uint8_t>& b, size_t& p, uint16_t addr) { emit8(b, p, 0xA3); emit16(b, p, addr); }
 static void mov_ax_mem(std::vector<uint8_t>& b, size_t& p, uint16_t addr) { emit8(b, p, 0xA1); emit16(b, p, addr); }
 
-// Report checkpoint to unmapped I/O port 0x03F0 (captured by dbg_last_io_addr/data)
+// Report checkpoint to unmapped I/O port 0x0370 (captured by dbg_last_io_addr/data)
 static void report_checkpoint(std::vector<uint8_t>& b, size_t& p, uint16_t code) {
-    mov_dx_imm(b, p, 0x03F0);
+    mov_dx_imm(b, p, 0x0370);
     mov_ax_imm(b, p, code);
     out_dx_ax(b, p);
 }
 
-// Report value in AX to debug port 0x03F2
+// Report value in AX to debug port 0x0372
 static void report_ax(std::vector<uint8_t>& b, size_t& p) {
-    mov_dx_imm(b, p, 0x03F2);
+    mov_dx_imm(b, p, 0x0372);
     out_dx_ax(b, p);
 }
 
@@ -104,8 +108,8 @@ static std::vector<uint8_t> build_test_bios() {
     emit8(rom, isr, 0xB4); emit8(rom, isr, 0x00); // mov ah, 0
     // Store received scancode into RAM [0x0510]
     mov_mem_ax(rom, isr, 0x0510);
-    // Report scancode to debug port 0x03F4
-    mov_dx_imm(rom, isr, 0x03F4);
+    // Report scancode to debug port 0x0374
+    mov_dx_imm(rom, isr, 0x0374);
     out_dx_ax(rom, isr);
     // Send Non-Specific EOI (0x20) to PIC1 (0x0070)
     mov_ax_imm(rom, isr, 0x0020);
@@ -134,6 +138,24 @@ static std::vector<uint8_t> build_test_bios() {
     emit8(rom, fisr, 0x5A); // pop dx
     emit8(rom, fisr, 0x58); // pop ax
     iret(rom, fisr);
+
+    // --- Bus timeout ISR at 0xFE00:0x08C0 (vector 0x77, PIC0 default IR7): counts in [0x0514] ---
+    // Adds PIC0's in-service register too, which a default IR7 leaves at 0
+    size_t tisr = 0x08C0;
+    emit8(rom, tisr, 0x50); // push ax
+    emit8(rom, tisr, 0x52); // push dx
+    mov_ax_imm(rom, tisr, 0x000B);
+    out_imm_al(rom, tisr, 0x60);                   // OCW3: read ISR
+    mov_ax_imm(rom, tisr, 0x0000);
+    in_al_imm(rom, tisr, 0x60);
+    emit8(rom, tisr, 0x40);                        // inc ax
+    emit8(rom, tisr, 0x01); emit8(rom, tisr, 0x06); emit16(rom, tisr, 0x0514); // add [0x0514], ax
+    mov_dx_imm(rom, tisr, 0xFF22);
+    mov_ax_imm(rom, tisr, 0x8000);
+    out_dx_ax(rom, tisr);
+    emit8(rom, tisr, 0x5A); // pop dx
+    emit8(rom, tisr, 0x58); // pop ax
+    iret(rom, tisr);
 
     // --- Main BIOS entry at 0xFE00:0x0000 ---
     size_t pc = 0x0000;
@@ -179,7 +201,7 @@ static std::vector<uint8_t> build_test_bios() {
 
     // Test 3b: 80186 Timer 0/1 TMRIN level gate (EXT=0, RTG=0: high = count, low = hold)
     // Port 0x0000 bit 6 = TMRIN0, bit 7 = TMRIN1 (both low after Test 3). For each timer, report
-    // three counts to 0x03E6: held low from start, after a high pulse, and after a further low delay.
+    // three counts to 0x0366: held low from start, after a high pulse, and after a further low delay.
     for (int t = 0; t < 2; t++) {
         const uint16_t base = 0xFF50 + t * 8; // CNT=+0, MAXA=+2, CON=+6
         auto delay = [&]() {
@@ -189,7 +211,7 @@ static std::vector<uint8_t> build_test_bios() {
         auto report_count = [&]() {
             mov_dx_imm(rom, pc, base);
             emit8(rom, pc, 0xED); // in ax, dx
-            mov_dx_imm(rom, pc, 0x03E6);
+            mov_dx_imm(rom, pc, 0x0366);
             out_dx_ax(rom, pc);
         };
         mov_dx_imm(rom, pc, base + 0); mov_ax_imm(rom, pc, 0x0000); out_dx_ax(rom, pc);
@@ -233,11 +255,11 @@ static std::vector<uint8_t> build_test_bios() {
     report_checkpoint(rom, pc, 0x0005);
 
     // Test 5: Clock/Mouse Adapter idle status, Set/Read RTC, and motion packet ('M')
-    // 5a: Read idle status from 0x02FE -> 0x03FA (expect 0x0070)
+    // 5a: Read idle status from 0x02FE -> 0x037A (expect 0x0070)
     mov_dx_imm(rom, pc, 0x02FE);
     in_al_dx(rom, pc);
     emit8(rom, pc, 0xB4); emit8(rom, pc, 0x00); // mov ah, 0
-    mov_dx_imm(rom, pc, 0x03FA);
+    mov_dx_imm(rom, pc, 0x037A);
     emit8(rom, pc, 0xEF); // out dx, ax
 
     // 5b: Set RTC (0x01: min=0x30, hr=0x14, day=0x20, mon=0x07)
@@ -264,7 +286,7 @@ static std::vector<uint8_t> build_test_bios() {
     in_al_dx(rom, pc); // hr (0x14)
     emit8(rom, pc, 0x88); emit8(rom, pc, 0xC4); // mov ah, al
     emit8(rom, pc, 0x88); emit8(rom, pc, 0xD8); // mov al, bl
-    mov_dx_imm(rom, pc, 0x03FC);
+    mov_dx_imm(rom, pc, 0x037C);
     emit8(rom, pc, 0xEF); // out dx, ax -> val_rtc_hm (expect 0x1430)
 
     mov_dx_imm(rom, pc, 0x02FC);
@@ -273,7 +295,7 @@ static std::vector<uint8_t> build_test_bios() {
     in_al_dx(rom, pc); // mon (0x07)
     emit8(rom, pc, 0x88); emit8(rom, pc, 0xC4); // mov ah, al
     emit8(rom, pc, 0x88); emit8(rom, pc, 0xD8); // mov al, bl
-    mov_dx_imm(rom, pc, 0x03FE);
+    mov_dx_imm(rom, pc, 0x037E);
     emit8(rom, pc, 0xEF); // out dx, ax -> val_rtc_md (expect 0x0720)
 
     // 5c: Reset adapter, enable motion+button IRQ (0x08, 0x01, 0x01), trigger mouse injection
@@ -281,7 +303,7 @@ static std::vector<uint8_t> build_test_bios() {
     mov_dx_imm(rom, pc, 0x02FC); mov_ax_imm(rom, pc, 0x0008); out_dx_al(rom, pc);
     mov_ax_imm(rom, pc, 0x0001); out_dx_al(rom, pc);
     mov_dx_imm(rom, pc, 0x02FE); mov_ax_imm(rom, pc, 0x0001); out_dx_al(rom, pc);
-    mov_dx_imm(rom, pc, 0x03E4); mov_ax_imm(rom, pc, 0x0001); out_dx_al(rom, pc); // inject mouse
+    mov_dx_imm(rom, pc, 0x0364); mov_ax_imm(rom, pc, 0x0001); out_dx_al(rom, pc); // inject mouse
 
     // Poll 0x02FE bit 0 until data ready
     size_t poll_mouse = pc;
@@ -294,7 +316,7 @@ static std::vector<uint8_t> build_test_bios() {
     mov_dx_imm(rom, pc, 0x02FC);
     in_al_dx(rom, pc); // 'M'
     emit8(rom, pc, 0xB4); emit8(rom, pc, 0x00);
-    mov_dx_imm(rom, pc, 0x03E0);
+    mov_dx_imm(rom, pc, 0x0360);
     emit8(rom, pc, 0xEF); // val_mouse_hdr (expect 0x004D)
 
     mov_dx_imm(rom, pc, 0x02FC);
@@ -305,7 +327,7 @@ static std::vector<uint8_t> build_test_bios() {
     emit8(rom, pc, 0x88); emit8(rom, pc, 0xC3); // mov bl, al
     in_al_dx(rom, pc); // dy_hi (ignored)
     emit8(rom, pc, 0x89); emit8(rom, pc, 0xD8); // mov ax, bx
-    mov_dx_imm(rom, pc, 0x03E2);
+    mov_dx_imm(rom, pc, 0x0362);
     emit8(rom, pc, 0xEF); // val_mouse_dxy (expect 0x0A05)
 
     // Reset Clock/Mouse adapter so PIC1 IR2 is clean for KBD ISR test
@@ -341,7 +363,7 @@ static std::vector<uint8_t> build_test_bios() {
     mov_dx_imm(rom, pc, 0x027E); mov_ax_imm(rom, pc, 0x0010); out_dx_al(rom, pc); // cmd=Restore (not ready)
     mov_dx_imm(rom, pc, 0x026C); in_al_dx(rom, pc);                               // master reset strobe
     mov_dx_imm(rom, pc, 0x027E); in_al_dx(rom, pc);                               // status immediately after reset
-    mov_dx_imm(rom, pc, 0x03F8); out_dx_al(rom, pc);                              // report status byte
+    mov_dx_imm(rom, pc, 0x0378); out_dx_al(rom, pc);                              // report status byte
 
     // Test 7: Dual-8259A Cascaded Keyboard Interrupt via 80186 PCB INT1
     // Install IVT[0x48] = 0xFE00:0x0800 at 0x0000:0x0120
@@ -444,8 +466,37 @@ static std::vector<uint8_t> build_test_bios() {
     // Verify last byte at 0x1B00:01FF (expect 0x77)
     emit8(rom, pc, 0x26); emit8(rom, pc, 0xA0); emit16(rom, pc, 0x01FF); // mov al, es:[01FFh]
     emit8(rom, pc, 0xB4); emit8(rom, pc, 0x00); // mov ah, 0
-    mov_dx_imm(rom, pc, 0x03F6);
+    mov_dx_imm(rom, pc, 0x0376);
     out_dx_ax(rom, pc); // Expect 0x0077
+
+    // Bus timeout: six accesses, each reported as start (0x0368), data (0x036A), IRQ count (0x036C)
+    mov_ax_imm(rom, pc, 0x08C0); mov_mem_ax(rom, pc, 0x01DC); // IVT[0x77]
+    mov_ax_imm(rom, pc, 0xFE00); mov_mem_ax(rom, pc, 0x01DE);
+    mov_ax_imm(rom, pc, 0x0000); mov_mem_ax(rom, pc, 0x0514);
+    mov_ax_imm(rom, pc, 0x00ED); out_imm_al(rom, pc, 0x62);   // Unmask PIC0 IR1 and IR4
+    auto timeout_probe = [&](bool io, bool wr, uint16_t where) { // where = port, or segment (offset 0)
+        mov_ax_imm(rom, pc, where);
+        if (!io) mov_es_ax(rom, pc);
+        mov_dx_imm(rom, pc, 0x0368); out_dx_ax(rom, pc);
+        mov_ax_imm(rom, pc, 0x5AA5);
+        if (io) {
+            mov_dx_imm(rom, pc, where);
+            emit8(rom, pc, wr ? 0xEF : 0xED);                 // out dx, ax / in ax, dx
+        } else {
+            emit8(rom, pc, 0x26); emit8(rom, pc, wr ? 0xA3 : 0xA1); emit16(rom, pc, 0x0000); // mov es:[0], ax / ax, es:[0]
+        }
+        mov_dx_imm(rom, pc, 0x036A); out_dx_ax(rom, pc);
+        mov_cx_imm(rom, pc, 40);
+        emit8(rom, pc, 0xE2); emit8(rom, pc, 0xFE);           // loop $ (let the interrupt in)
+        mov_ax_mem(rom, pc, 0x0514);
+        mov_dx_imm(rom, pc, 0x036C); out_dx_ax(rom, pc);
+    };
+    timeout_probe(false, false, 0x3000); // Memory above the 128 KB fitted: read
+    timeout_probe(false, true,  0x3000); // ...and write
+    timeout_probe(true,  false, 0x0400); // Port beyond the chip selects: read
+    timeout_probe(true,  true,  0x0400); // ...and write
+    timeout_probe(true,  false, 0x0340); // Empty port inside PCS6*: no timeout
+    timeout_probe(false, true,  0x1D00); // Fitted RAM: no timeout
     report_checkpoint(rom, pc, 0x000B);
 
     // Test 11: CRT9007 R16h reset, R15h start, R18h/R19h cursor readback, 0x0174 status, text glyph scanout
@@ -667,6 +718,8 @@ int main(int argc, char** argv) {
     std::vector<std::vector<uint16_t>> attr_frames;
     std::vector<uint16_t> attr_cells(ATTR_CELLS, 0);
     int      pix_x = 0, pix_y = 0;
+    struct TimeoutProbe { int start, end; uint16_t data, irqs; };
+    std::vector<TimeoutProbe> tmo;
     bool     kbd_injected   = false;
     bool     mouse_injected = false;
     // Keyboard event script, injected during the video tests after checkpoint 0x000B
@@ -770,7 +823,7 @@ int main(int argc, char** argv) {
         if (dut->dbg_io_wr) {
             uint16_t port = dut->dbg_bus_addr & 0xFFFF;
             uint16_t data = dut->dbg_bus_data;
-            if (port == 0x03F0) {
+            if (port == 0x0370) {
                 last_cp = data;
                 printf("[cyc %6d] Checkpoint 0x%04X\n", cyc, data);
                 if (data == 0x0008 && !kbd_injected) {
@@ -778,7 +831,7 @@ int main(int argc, char** argv) {
                     dut->ps2_key = (1 << 10) | (1 << 9) | 0x1C;
                     kbd_injected = true;
                 }
-            } else if (port == 0x03F2) {
+            } else if (port == 0x0372) {
                 switch (last_cp) {
                     case 0x0001: val_ram      = data; break;
                     case 0x0002: val_ppi_rev  = data; break;
@@ -790,30 +843,37 @@ int main(int argc, char** argv) {
                     case 0x000B: val_crt_cur  = data; break;
                     default: break;
                 }
-            } else if (port == 0x03F4) {
+            } else if (port == 0x0374) {
                 if (last_cp < 0x000B)
                     val_kbd_isr = data;
                 else
                     kbd_codes.push_back(data & 0xFF);
                 printf("[cyc %6d] Keyboard ISR received scancode 0x%02X\n", cyc, data & 0xFF);
-            } else if (port == 0x03F6) {
+            } else if (port == 0x0376) {
                 val_fdc_last = data;
-            } else if (port == 0x03F8) {
+            } else if (port == 0x0378) {
                 val_hdc_mr_sts = data & 0xFF;
-            } else if (port == 0x03FA) {
+            } else if (port == 0x037A) {
                 val_cm_idle = data;
-            } else if (port == 0x03FC) {
+            } else if (port == 0x037C) {
                 val_rtc_hm = data;
-            } else if (port == 0x03FE) {
+            } else if (port == 0x037E) {
                 val_rtc_md = data;
-            } else if (port == 0x03E0) {
+            } else if (port == 0x0360) {
                 val_mouse_hdr = data;
-            } else if (port == 0x03E2) {
+            } else if (port == 0x0362) {
                 val_mouse_dxy = data;
-            } else if (port == 0x03E6) {
+            } else if (port == 0x0368) {
+                tmo.push_back({cyc, 0, 0, 0});
+            } else if (port == 0x036A && !tmo.empty()) {
+                tmo.back().end  = cyc;
+                tmo.back().data = data;
+            } else if (port == 0x036C && !tmo.empty()) {
+                tmo.back().irqs = data;
+            } else if (port == 0x0366) {
                 if (tmr_reports < 6) val_tmr[tmr_reports] = data;
                 tmr_reports++;
-            } else if (port == 0x03E4 && !mouse_injected) {
+            } else if (port == 0x0364 && !mouse_injected) {
                 // Inject PS/2 mouse motion: dx=+10, ps2_dy=-5 (Tandy dy=+5), buttons=0
                 dut->ps2_mouse = (1U << 24) | (0xFBU << 16) | (0x0AU << 8) | (1U << 5);
                 mouse_injected = true;
@@ -864,6 +924,22 @@ int main(int argc, char** argv) {
     check("IRGB color 8 is black",               color8_seen && !color8_lit, color8_seen && !color8_lit, 1);
 
 
+    // Each access must take the expected time and raise the expected number of interrupts so far
+    auto tmo_check = [&](const char* name, size_t i, bool timed_out, uint16_t data, uint16_t irqs) {
+        const TimeoutProbe p = (i < tmo.size()) ? tmo[i] : TimeoutProbe{0, 0, 0, 0xFFFF};
+        const int us = (p.end - p.start) / 56;
+        const bool ok = (timed_out ? (us >= 99 && us <= 103) : (us >= 0 && us <= 3)) &&
+                        p.data == data && p.irqs == irqs && tmo.size() == 6;
+        check(name, ok, us, timed_out ? 100 : 0);
+        if (!ok) printf("    data 0x%04X (exp 0x%04X), interrupts %u (exp %u)\n", p.data, data, p.irqs, irqs);
+    };
+    tmo_check("Bus timeout: empty memory read (us)",  0, true,  0xFFFF, 1);
+    tmo_check("Bus timeout: empty memory write (us)", 1, true,  0x5AA5, 2);
+    tmo_check("Bus timeout: empty port read (us)",    2, true,  0xFFFF, 3);
+    tmo_check("Bus timeout: empty port write (us)",   3, true,  0x5AA5, 4);
+    tmo_check("No timeout in PCS6* port range",       4, false, 0xFFFF, 4);
+    tmo_check("No timeout in fitted RAM",             5, false, 0x5AA5, 4);
+
     // Every frame of a cell must show 'on' or 'off', and 'off' must appear exactly n_off times
     auto attr_check = [&](const char* name, int cell, int style, uint16_t on, uint16_t off, int n_off) {
         int bad = (static_cast<int>(attr_frames.size()) == ATTR_FRAMES) ? 0 : 1, offs = 0;
@@ -910,7 +986,7 @@ int main(int argc, char** argv) {
 
     delete dut;
     if (fails == 0) {
-        printf("\nALL 39 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 45 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);
