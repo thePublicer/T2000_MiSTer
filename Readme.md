@@ -81,7 +81,7 @@ fsutil file createnew hd20m.img 21411840
 Requires `verilator` and `g++`. For the interactive SDL2 GUI simulator, install `libsdl2-dev` (and optionally `libpng-dev` and `pkg-config`):
 
 ```bash
-# Run the 24 automated full-system hardware regression tests
+# Run the 26 automated full-system hardware regression tests
 make -C sim test
 
 # Build the interactive SDL2 + Dear ImGui Verilator simulator

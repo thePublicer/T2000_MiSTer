@@ -11,6 +11,8 @@
 //    7. Clock/Mouse adapter RTC read ('R' header)
 //    8. Tandy 2000HD WD1010 HDC sector read via MiSTer sd_* virtual disk
 //    9. 80186 Timer 0/1 counting gated by TMRIN level (port 0x0000 bits 6/7)
+//   10. Hi-Res graphics on/off bit (0x01A0 D4) blanks planes to palette entry 08h
+//   11. IRGB color 8 (intensity only) is black, as on the CM-1 monitor
 //============================================================================
 
 #include <cstdint>
@@ -214,12 +216,12 @@ static std::vector<uint8_t> build_test_bios() {
     mov_ax_imm(rom, pc, 0x000F);
     out_dx_al(rom, pc);
 
-    // Write 0xFFFF to 0xE000:0x0000 on planes 0, 1, 2 (enable Hi-Res bit 5 = 0x20)
+    // Write 0xFFFF to 0xE000:0x0000 on planes 0, 1, 2 (D5 = graphics source, D4 = graphics on)
     mov_ax_imm(rom, pc, 0xE000);
     mov_es_ax(rom, pc);
     for (int plane = 0; plane < 3; plane++) {
         mov_dx_imm(rom, pc, 0x01A0);
-        mov_ax_imm(rom, pc, 0x0020 | (1 << plane));
+        mov_ax_imm(rom, pc, 0x0030 | (1 << plane));
         out_dx_al(rom, pc);
         // mov word ptr es:[0], 0xFFFF
         emit8(rom, pc, 0x26); emit8(rom, pc, 0xC7); emit8(rom, pc, 0x06);
@@ -482,7 +484,29 @@ static std::vector<uint8_t> build_test_bios() {
     mov_dx_imm(rom, pc, 0x0172); in_al_dx(rom, pc); emit8(rom, pc, 0x88); emit8(rom, pc, 0xC7);
     emit8(rom, pc, 0x89); emit8(rom, pc, 0xD8); // mov ax, bx
     report_ax(rom, pc); // Expect 0x1205 (col=0x12, row=0x05)
-    report_checkpoint(rom, pc, 0x000C); // ALL DONE!
+    report_checkpoint(rom, pc, 0x000C);
+
+    // Test 12: Hi-Res graphics on/off (0x01A0 D4). With D5=1, D4=0 the planes (still holding the white
+    // word from Test 4) must not be displayed; every pixel shows palette entry 08h (port 0x0190/0x0180).
+    auto wait_vretrace = [&](bool level) { // Poll CRT9007 status (0x0174) bit 6
+        size_t poll = pc;
+        mov_dx_imm(rom, pc, 0x0174);
+        in_al_dx(rom, pc);
+        emit8(rom, pc, 0xA8); emit8(rom, pc, 0x40); // test al, 0x40
+        emit8(rom, pc, level ? 0x74 : 0x75);        // jz / jnz poll
+        emit8(rom, pc, static_cast<uint8_t>(poll - (pc + 1)));
+    };
+    wait_vretrace(true); wait_vretrace(false); wait_vretrace(true); // Text frame scanned out for Test 11
+    mov_dx_imm(rom, pc, 0x0190); mov_ax_imm(rom, pc, 0x000C); out_dx_al(rom, pc); // Bright red
+    mov_dx_imm(rom, pc, 0x01A0); mov_ax_imm(rom, pc, 0x0020); out_dx_al(rom, pc);
+    report_checkpoint(rom, pc, 0x000D);
+    wait_vretrace(false); wait_vretrace(true); // One full frame with graphics off
+
+    // Test 13: IRGB color 8 is black. Still in vertical retrace with graphics off, so palette 08h fills the frame.
+    mov_dx_imm(rom, pc, 0x0190); mov_ax_imm(rom, pc, 0x0008); out_dx_al(rom, pc);
+    report_checkpoint(rom, pc, 0x000E);
+    wait_vretrace(false); wait_vretrace(true);
+    report_checkpoint(rom, pc, 0x000F); // ALL DONE!
     hlt(rom, pc);
 
     // --- Reset vector at 0x1FF0 (physical 0xFFFF0): JMP FAR 0xFE00:0x0000 ---
@@ -523,7 +547,7 @@ int main(int argc, char** argv) {
     dut->uart_rxd       = 1;
     dut->uart_cts_n     = 0;
     dut->uart_dsr_n     = 0;
-    dut->uart_ri        = 0;
+    dut->uart_ri        = 1; // RI* inactive
     dut->uart_dcd       = 0;
     dut->img_mounted    = 0;
     dut->img_readonly   = 0;
@@ -599,12 +623,16 @@ int main(int argc, char** argv) {
     bool     spkr_lo        = false;
     bool     vga_white_pix  = false;
     bool     text_white_pix = false;
+    bool     hires_off_red  = false; // Palette 08h seen with graphics off
+    bool     color8_seen    = false; // Visible pixels scanned out while palette 08h = color 8
+    bool     color8_lit     = false; // ...and any of them was not black
+    bool     hires_off_leak = false; // Any other visible color seen with graphics off
     bool     kbd_injected   = false;
     bool     mouse_injected = false;
     int      sd_serving     = 0; // bitmask 1=fd0, 4=hd2
     int      sd_byte_idx    = 0;
 
-    const int MAX_CYCLES = 2400000;
+    const int MAX_CYCLES = 6000000;
     for (int cyc = 0; cyc < MAX_CYCLES; cyc++) {
         tick();
 
@@ -640,8 +668,19 @@ int main(int argc, char** argv) {
             dut->vga_r == 0xFF && dut->vga_g == 0xFF && dut->vga_b == 0xFF) {
             if (last_cp < 0x000C)
                 vga_white_pix = true;
-            else
+            else if (last_cp == 0x000C)
                 text_white_pix = true;
+        }
+        if (last_cp == 0x000D && dut->ce_pix && dut->vga_de) {
+            if (dut->vga_r == 0xFF && dut->vga_g == 0x55 && dut->vga_b == 0x55)
+                hires_off_red = true;
+            else
+                hires_off_leak = true;
+        }
+        if (last_cp == 0x000E && dut->ce_pix && dut->vga_de) {
+            color8_seen = true;
+            if (dut->vga_r || dut->vga_g || dut->vga_b)
+                color8_lit = true;
         }
 
         // Observe debug I/O writes from test BIOS
@@ -695,7 +734,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (last_cp == 0x000C && spkr_hi && spkr_lo && vga_white_pix && text_white_pix) {
+        if (last_cp == 0x000F) {
             break;
         }
     }
@@ -707,7 +746,7 @@ int main(int argc, char** argv) {
     };
 
     printf("\n=== Tandy 2000 Full-System Simulation Results ===\n");
-    check("BIOS boot & final checkpoint",       last_cp == 0x000C,      last_cp,      0x000C);
+    check("BIOS boot & final checkpoint",       last_cp == 0x000F,      last_cp,      0x000F);
     check("System RAM R/W (0xA55A)",            val_ram == 0xA55A,      val_ram,      0xA55A);
     check("8255A PPI PCB rev (0x03)",           val_ppi_rev == 0x0003,  val_ppi_rev,  0x0003);
     check("8253 PIT speaker PCM toggle",        spkr_hi && spkr_lo,     spkr_hi && spkr_lo, 1);
@@ -735,10 +774,12 @@ int main(int argc, char** argv) {
     check("8272A FDC DMA0 byte 511 (0x77)",     val_fdc_last == 0x0077, val_fdc_last, 0x0077);
     check("CRT9007 cursor R18/R19 (0x1205)",    val_crt_cur == 0x1205,  val_crt_cur,  0x1205);
     check("CRT9007 text glyph white VGA pixel", text_white_pix,         text_white_pix, 1);
+    check("Hi-Res graphics off -> palette 08h",  hires_off_red && !hires_off_leak, hires_off_red && !hires_off_leak, 1);
+    check("IRGB color 8 is black",               color8_seen && !color8_lit, color8_seen && !color8_lit, 1);
 
     delete dut;
     if (fails == 0) {
-        printf("\nALL 24 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 26 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);

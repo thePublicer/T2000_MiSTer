@@ -241,8 +241,8 @@ tandy2k_top #(.USE_EXT_RAM(1'b1)) tandy2k
 	.uart_rts_n       (UART_RTS),
 	.uart_dsr_n       (UART_DSR),
 	.uart_dtr_n       (UART_DTR),
-	.uart_ri          (1'b0),
-	.uart_dcd         (1'b0),
+	.uart_ri          (1'b1), // RI* active low: not ringing
+	.uart_dcd         (1'b0), // DCD* active low: carrier present
 
 	.img_mounted      (img_mounted),
 	.img_readonly     (img_readonly),

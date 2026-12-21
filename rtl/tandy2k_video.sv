@@ -96,12 +96,14 @@ module tandy2k_video (
 
     logic [3:0] colpal [0:7];
     logic [1:0] hires_bank; // 0,1,2 = plane 0/1/2; 3 = unmapped
-    logic [1:0] hires_en;   // bit 1 = enable Hi-Res display
+    logic [1:0] hires_en;   // 0x01A0 D5:D4. bit 1 (D5) = 1:graphics / 0:9007 text as palette source,
+                            // bit 0 (D4) = graphics on/off (off forces plane data to 0 -> palette 08h)
 
     // Hi-Res status: bit 0=0 (board installed), bit 1=1 (3 planes)
     assign hires_status_rdata = 8'h02;
 
-    // IRGB -> 8-bit RGB conversion (matches MAME tandy2k_state::IRGB)
+    // IRGB -> 8-bit RGB conversion (matches MAME tandy2k_state::IRGB, except color 8)
+    // Technical Reference 9.3.3: 1000b (intensity only) is black on the CM-1, which shows 15 colors
     function automatic logic [23:0] irgb_to_rgb24(input logic [3:0] raw);
         logic       i;
         logic [1:0] r2, g2, b2;
@@ -109,7 +111,7 @@ module tandy2k_video (
         r2 = {raw[2], i};
         g2 = {raw[1], i};
         b2 = {raw[0], i};
-        irgb_to_rgb24 = {{4{r2}}, {4{g2}}, {4{b2}}};
+        irgb_to_rgb24 = (raw == 4'h8) ? 24'h000000 : {{4{r2}}, {4{g2}}, {4{b2}}};
     endfunction
 
     // =========================================================================
@@ -356,7 +358,7 @@ module tandy2k_video (
 
     /* verilator lint_off UNUSEDSIGNAL */
     logic unused_signals;
-    assign unused_signals = char_ram_rd | vidouts | hires_en[0];
+    assign unused_signals = char_ram_rd | vidouts;
     /* verilator lint_on UNUSEDSIGNAL */
 
     always_ff @(posedge clk or posedge reset) begin
@@ -529,6 +531,8 @@ module tandy2k_video (
                     end else begin
                         hcol = {hires_sh2[6], hires_sh1[6], hires_sh0[6]};
                     end
+                    if (!hires_en[0])
+                        hcol = 3'd0; // Graphics off: planes keep their data but are not displayed
                     rgb   = irgb_to_rgb24(colpal[hcol]);
                     vga_r <= rgb[23:16];
                     vga_g <= rgb[15:8];

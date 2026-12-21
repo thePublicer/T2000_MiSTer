@@ -70,8 +70,8 @@ module tandy2k_top #(
     output logic        uart_rts_n,
     input  logic        uart_dsr_n,
     output logic        uart_dtr_n,
-    input  logic        uart_ri,
-    input  logic        uart_dcd,
+    input  logic        uart_ri,        // Port 0x0000 R bit 0: RI*  (0 = ringing)
+    input  logic        uart_dcd,       // Port 0x0000 R bit 1: DCD* (0 = carrier present)
 
     // Virtual Drives (MiSTer hps_io VDNUM=3, BLKSZ=2: 0=A:, 1=B:, 2=HD C:)
     input  logic [2:0]  img_mounted,

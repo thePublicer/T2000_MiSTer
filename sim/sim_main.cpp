@@ -996,7 +996,7 @@ int main(int argc, char **argv) {
     dut->uart_rxd       = 1;
     dut->uart_cts_n     = 0;
     dut->uart_dsr_n     = 0;
-    dut->uart_ri        = 0;
+    dut->uart_ri        = 1; // RI* inactive
     dut->uart_dcd       = 0;
     dut->img_mounted    = 0;
     dut->img_readonly   = 0;
