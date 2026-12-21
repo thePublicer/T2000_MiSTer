@@ -247,8 +247,6 @@ public:
             return false;
         }
 
-        scratch_rgb_.resize(static_cast<size_t>(TEX_MAX_W) * TEX_MAX_H * 3);
-
 #ifdef USE_IMGUI
         if (enable_imgui) {
             if (!imgui_.init(window_, renderer_)) {
@@ -353,11 +351,11 @@ public:
 
 #ifdef USE_IMGUI
     void present_frame(const std::vector<uint8_t> &rgb, int buf_stride_w, int src_w, int src_h,
-                       bool completed_frame, int monitor_mode, bool aspect_4_3, bool scanlines,
+                       bool completed_frame, bool aspect_4_3, bool scanlines,
                        tandy2k_imgui::UiState *ui = nullptr) {
 #else
     void present_frame(const std::vector<uint8_t> &rgb, int buf_stride_w, int src_w, int src_h,
-                       bool completed_frame, int monitor_mode, bool aspect_4_3, bool scanlines) {
+                       bool completed_frame, bool aspect_4_3, bool scanlines) {
 #endif
         if (!renderer_ || !texture_) return;
         if (completed_frame) frames_since_title_++;
@@ -367,33 +365,6 @@ public:
 
         const uint8_t *upload_ptr = rgb.data();
         int upload_pitch = buf_stride_w * 3;
-        if (monitor_mode != 0) {
-            const size_t n_px = static_cast<size_t>(TEX_MAX_W) * TEX_MAX_H;
-            if (scratch_rgb_.size() < n_px * 3) scratch_rgb_.resize(n_px * 3);
-            for (int y = 0; y < src_h; ++y) {
-                const uint8_t *srow = rgb.data() + static_cast<size_t>(y) * buf_stride_w * 3;
-                uint8_t *drow = scratch_rgb_.data() + static_cast<size_t>(y) * TEX_MAX_W * 3;
-                for (int x = 0; x < src_w; ++x) {
-                    const uint32_t r = srow[x * 3 + 0];
-                    const uint32_t g = srow[x * 3 + 1];
-                    const uint32_t b = srow[x * 3 + 2];
-                    const uint32_t luma = (r * 77U + g * 150U + b * 29U) >> 8;
-                    if (monitor_mode == 1) {
-                        // VM-1 Green phosphor monochrome
-                        drow[x * 3 + 0] = static_cast<uint8_t>((luma * 20U) / 255U);
-                        drow[x * 3 + 1] = static_cast<uint8_t>(luma);
-                        drow[x * 3 + 2] = static_cast<uint8_t>((luma * 40U) / 255U);
-                    } else {
-                        // Amber phosphor monochrome
-                        drow[x * 3 + 0] = static_cast<uint8_t>(luma);
-                        drow[x * 3 + 1] = static_cast<uint8_t>((luma * 176U) / 255U);
-                        drow[x * 3 + 2] = static_cast<uint8_t>((luma * 16U) / 255U);
-                    }
-                }
-            }
-            upload_ptr = scratch_rgb_.data();
-            upload_pitch = TEX_MAX_W * 3;
-        }
         SDL_Rect src_rect{0, 0, src_w, src_h};
         SDL_UpdateTexture(texture_, &src_rect, upload_ptr, upload_pitch);
 
@@ -715,7 +686,6 @@ private:
     bool fullscreen_ = false;
     bool mouse_grabbed_ = false;
     bool ui_dirty_ = false;
-    std::vector<uint8_t> scratch_rgb_;
 
     uint64_t audio_phase_ = 0;
     int64_t audio_sum_l_ = 0;

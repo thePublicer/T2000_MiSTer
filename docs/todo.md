@@ -15,7 +15,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 - [x] `rtl/tandy2k_kbd.sv`: PS/2 Set-2 → Tandy 2000 HLE scancode translator (`PIC1 IR0`).
 - [x] `rtl/tandy2k_clkmouse.sv`: SAB3019-compatible 4-register BCD RTC (Month/Date/Hours/Minutes with full rollover and masked readback, synced from MiSTer `RTC`) + 3-button PS/2 mouse adapter (`0x02FC-0x02FF`, `PIC1 IR2`).
 - [x] `rtl/tandy2k_ddram.sv`: Configurable 128 KB–896 KB system RAM in MiSTer DDR3.
-- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 91/91 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
+- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 95/95 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
 
 ## 2. MiSTer FPGA Build & Hardware Verification
 
@@ -28,7 +28,7 @@ Living checklist of completed baseline features and planned work across FPGA har
   - USB/PS/2 keyboard and mouse input.
   - Speaker audio output and OSD mute toggle.
   - User Port RS-232 serial connectivity (`UART_RXD`/`UART_TXD` + flow control).
-- [ ] Add monochrome monitor palette option (**Color / Green / Amber**) to the MiSTer OSD in `T2000.sv`.
+- [x] Add monochrome monitor palette option (**Color / Green / Amber**) to the MiSTer OSD in `T2000.sv`. It tints the color picture inside the core; a real VM-1 instead shows the text or Hi-Res plane 0 directly (`vidouts`, see Section 3).
 - [ ] Add a Hi-Res graphics board install/disable toggle to the MiSTer OSD (currently `hires_status_rdata` in `rtl/tandy2k_video.sv` is hardcoded to `8'h02`).
 - [ ] Audit `rtl/i8272_fdc.sv` mount persistence across OSD soft resets to match `rtl/tandy2k_hdc.sv`.
 

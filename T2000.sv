@@ -56,6 +56,7 @@ localparam CONF_STR = {
 	"P2O[122:121],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
 	"P2O[6:4],Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
 	"P2O[9:8],Scanlines,None,25%,50%,75%;",
+	"P2O[18:17],Monitor,Color,Green,Amber;",
 	"P2O[16],Speaker,Enabled,Muted;",
 	"-;",
 	"T[0],Reset;",
@@ -230,6 +231,7 @@ tandy2k_top #(.USE_EXT_RAM(1'b1)) tandy2k
 	.ram_size_sel     (ram_size_sel),
 	.hdc_en           (~status[15]),
 	.speaker_mute     (status[16]),
+	.monitor_sel      (status[18:17]),
 
 	.ext_ram_req      (ext_ram_req),
 	.ext_ram_addr     (ext_ram_addr),

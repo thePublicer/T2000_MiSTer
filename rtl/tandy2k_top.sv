@@ -53,6 +53,7 @@ module tandy2k_top #(
     input  logic [2:0]  ram_size_sel,           // 0=128K,1=256K,2=384K,3=512K,4=640K,5=768K,6=896K
     input  logic        hdc_en,                 // 1 = Tandy 2000HD enabled
     input  logic        speaker_mute,
+    input  logic [1:0]  monitor_sel,            // 0=Color, 1=Green, 2=Amber
 
     // External System RAM interface (active when USE_EXT_RAM=1, MiSTer DDR3)
     output logic        ext_ram_req,
@@ -813,6 +814,7 @@ module tandy2k_top #(
         .vpac_wdata         (io_wdata[7:0]),
         .addr_ctrl_wdata    (io_wdata[15:8]),
         .vpac_rdata         (vpac_rdata),
+        .monitor_sel        (monitor_sel),
         .colpal_wr          (io_wr_s && sel_colpal),
         .colpal_addr        (io_waddr[3:1]),
         .colpal_wdata       (io_wdata[7:0]),

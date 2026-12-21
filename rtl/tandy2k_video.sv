@@ -20,6 +20,9 @@ module tandy2k_video (
     input  logic        clk,            // 56.000 MHz system clock
     input  logic        reset,
 
+    // Monitor: 0 (or 3) = color, 1 = green, 2 = amber
+    input  logic [1:0]  monitor_sel,
+
     // VPAC (0x0100-0x017F low byte) & Address Control (0x0100-0x017F high byte)
     input  logic        vpac_rd,
     input  logic        vpac_wr,
@@ -112,6 +115,39 @@ module tandy2k_video (
         g2 = {raw[1], i};
         b2 = {raw[0], i};
         irgb_to_rgb24 = (raw == 4'h8) ? 24'h000000 : {{4{r2}}, {4{g2}}, {4{b2}}};
+    endfunction
+
+    // Brightness of each IRGB color, (77 R + 150 G + 29 B) / 256, for the green and amber monitors
+    function automatic logic [7:0] irgb_to_luma(input logic [3:0] raw);
+        case (raw)
+            4'h0, 4'h8: irgb_to_luma = 8'd0;
+            4'h1:       irgb_to_luma = 8'd19;
+            4'h2:       irgb_to_luma = 8'd99;
+            4'h3:       irgb_to_luma = 8'd118;
+            4'h4:       irgb_to_luma = 8'd51;
+            4'h5:       irgb_to_luma = 8'd70;
+            4'h6:       irgb_to_luma = 8'd150;
+            4'h7:       irgb_to_luma = 8'd170;
+            4'h9:       irgb_to_luma = 8'd104;
+            4'hA:       irgb_to_luma = 8'd184;
+            4'hB:       irgb_to_luma = 8'd203;
+            4'hC:       irgb_to_luma = 8'd136;
+            4'hD:       irgb_to_luma = 8'd155;
+            4'hE:       irgb_to_luma = 8'd235;
+            default:    irgb_to_luma = 8'd255;
+        endcase
+    endfunction
+
+    // Palette color as shown by the selected monitor. The tints are sums of shifts, about
+    // R:G:B = 0.08:1:0.16 for green and 1:0.69:0.06 for amber
+    function automatic logic [23:0] monitor_rgb24(input logic [3:0] raw, input logic [1:0] sel);
+        logic [7:0] y;
+        y = irgb_to_luma(raw);
+        case (sel)
+            2'd1:    monitor_rgb24 = {(y >> 4) + (y >> 6), y, (y >> 3) + (y >> 5)};
+            2'd2:    monitor_rgb24 = {y, (y >> 1) + (y >> 3) + (y >> 4), y >> 4};
+            default: monitor_rgb24 = irgb_to_rgb24(raw);
+        endcase
     endfunction
 
     // =========================================================================
@@ -565,7 +601,7 @@ module tandy2k_video (
                     end
                     if (!hires_en[0])
                         hcol = 3'd0; // Graphics off: planes keep their data but are not displayed
-                    rgb   = irgb_to_rgb24(colpal[hcol]);
+                    rgb   = monitor_rgb24(colpal[hcol], monitor_sel);
                     vga_r <= rgb[23:16];
                     vga_g <= rgb[15:8];
                     vga_b <= rgb[7:0];
@@ -616,7 +652,7 @@ module tandy2k_video (
 
                     // Matches MAME vac_draw_character: pen[4 | (int << 1) | fg]
                     pal_idx = {1'b1, intens, fg};
-                    rgb     = irgb_to_rgb24(colpal[pal_idx]);
+                    rgb     = monitor_rgb24(colpal[pal_idx], monitor_sel);
                     vga_r  <= rgb[23:16];
                     vga_g  <= rgb[15:8];
                     vga_b  <= rgb[7:0];

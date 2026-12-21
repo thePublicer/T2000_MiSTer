@@ -1025,6 +1025,7 @@ int main(int argc, char **argv) {
     dut->ram_size_sel   = ram_kb_to_sel(ram_kb);
     dut->hdc_en         = hdc_en ? 1 : 0;
     dut->speaker_mute   = 0;
+    dut->monitor_sel    = monitor_mode;
     dut->ext_ram_rdata  = 0;
     dut->ext_ram_ack    = 0;
     dut->uart_rxd       = 1;
@@ -1346,6 +1347,7 @@ int main(int argc, char **argv) {
         paused = ui.paused;
         sdl.audio_muted = ui.audio_muted;
         monitor_mode = ui.monitor_mode;
+        dut->monitor_sel = monitor_mode;
         aspect_4_3 = ui.aspect_4_3;
         scanlines = ui.scanlines;
 
@@ -1436,10 +1438,10 @@ int main(int argc, char **argv) {
                                     dut->led_fdd0 != 0, dut->led_fdd1 != 0, dut->led_hd != 0);
 #ifdef USE_IMGUI
             sdl.present_frame(fb, FB_MAX_W, active_w, active_h, false,
-                              monitor_mode, aspect_4_3, scanlines, enable_imgui ? &ui : nullptr);
+                              aspect_4_3, scanlines, enable_imgui ? &ui : nullptr);
 #else
             sdl.present_frame(fb, FB_MAX_W, active_w, active_h, false,
-                              monitor_mode, aspect_4_3, scanlines);
+                              aspect_4_3, scanlines);
 #endif
             SDL_Delay(16);
             continue;
@@ -1462,10 +1464,10 @@ int main(int argc, char **argv) {
                                         dut->led_fdd0 != 0, dut->led_fdd1 != 0, dut->led_hd != 0);
 #ifdef USE_IMGUI
                 sdl.present_frame(fb, FB_MAX_W, active_w, active_h, false,
-                                  monitor_mode, aspect_4_3, scanlines, enable_imgui ? &ui : nullptr);
+                                  aspect_4_3, scanlines, enable_imgui ? &ui : nullptr);
 #else
                 sdl.present_frame(fb, FB_MAX_W, active_w, active_h, false,
-                                  monitor_mode, aspect_4_3, scanlines);
+                                  aspect_4_3, scanlines);
 #endif
             }
         }
@@ -1589,10 +1591,10 @@ int main(int argc, char **argv) {
                                                 dut->led_fdd0 != 0, dut->led_fdd1 != 0, dut->led_hd != 0);
 #ifdef USE_IMGUI
                         sdl.present_frame(fb, FB_MAX_W, active_w, active_h, true,
-                                          monitor_mode, aspect_4_3, scanlines, enable_imgui ? &ui : nullptr);
+                                          aspect_4_3, scanlines, enable_imgui ? &ui : nullptr);
 #else
                         sdl.present_frame(fb, FB_MAX_W, active_w, active_h, true,
-                                          monitor_mode, aspect_4_3, scanlines);
+                                          aspect_4_3, scanlines);
 #endif
                     }
 #endif

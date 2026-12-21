@@ -25,6 +25,7 @@
 //   19. Second hard disk (SDH drive 1): not ready, then its own image, geometry, reads and writes
 //   20. Bus observation ports: odd byte ports, read data, and DMA I/O cycles
 //   21. Printer output file: appending after used sectors, idle save, full sectors, paper out, new file
+//   22. Monitor setting: all 16 IRGB colors in color, green and amber
 //
 //  The ROM reports through debug ports 0x034C-0x037E (unused PCS6* range, so they never time out)
 //============================================================================
@@ -70,6 +71,8 @@ static void mov_mem_ax(std::vector<uint8_t>& b, size_t& p, uint16_t addr) { emit
 static void mov_ax_mem(std::vector<uint8_t>& b, size_t& p, uint16_t addr) { emit8(b, p, 0xA1); emit16(b, p, addr); }
 
 // Report checkpoint to unmapped I/O port 0x0370 (captured by dbg_last_io_addr/data)
+constexpr uint16_t MONITOR_HOLD = 600; // Test 22: LOOP count per color
+
 static void report_checkpoint(std::vector<uint8_t>& b, size_t& p, uint16_t code) {
     mov_dx_imm(b, p, 0x0370);
     mov_ax_imm(b, p, code);
@@ -854,7 +857,23 @@ static std::vector<uint8_t> build_test_bios() {
     mov_dx_imm(rom, pc, 0x0101); mov_ax_imm(rom, pc, 0x0083); out_dx_al(rom, pc); // CLKCNT = 0
     report_checkpoint(rom, pc, 0x0013);             // One frame with 10 dots per character
     wait_vretrace(false); wait_vretrace(true);
-    report_checkpoint(rom, pc, 0x0014); // ALL DONE!
+
+    // Test 22: fill the screen with each IRGB color in turn, by turning graphics off and changing
+    // palette entry 08h, all within one frame. The testbench switches monitors meanwhile.
+    mov_dx_imm(rom, pc, 0x01A0); mov_ax_imm(rom, pc, 0x0020); out_dx_al(rom, pc);
+    wait_vretrace(false);
+    report_checkpoint(rom, pc, 0x0014);
+    mov_bx_imm(rom, pc, 0);
+    size_t color_loop = pc;
+    emit8(rom, pc, 0x89); emit8(rom, pc, 0xD8);     // mov ax, bx
+    mov_dx_imm(rom, pc, 0x0190); out_dx_al(rom, pc);
+    mov_dx_imm(rom, pc, 0x036E); out_dx_ax(rom, pc);
+    mov_cx_imm(rom, pc, MONITOR_HOLD);
+    emit8(rom, pc, 0xE2); emit8(rom, pc, 0xFE);     // loop $
+    emit8(rom, pc, 0x43);                           // inc bx
+    emit8(rom, pc, 0x83); emit8(rom, pc, 0xFB); emit8(rom, pc, 16); // cmp bx, 16
+    emit8(rom, pc, 0x72); emit8(rom, pc, static_cast<uint8_t>(color_loop - (pc + 1))); // jb color_loop
+    report_checkpoint(rom, pc, 0x0015); // ALL DONE!
     hlt(rom, pc);
     hlt(rom, pc);
 
@@ -896,6 +915,7 @@ int main(int argc, char** argv) {
     dut->ram_size_sel   = 0;
     dut->hdc_en         = 1;
     dut->speaker_mute   = 0;
+    dut->monitor_sel    = 0;
     dut->ext_ram_rdata  = 0;
     dut->ext_ram_ack    = 0;
     dut->uart_rxd       = 1;
@@ -980,6 +1000,10 @@ int main(int argc, char** argv) {
     bool     hires_off_red  = false; // Palette 08h seen with graphics off
     bool     color8_seen    = false; // Visible pixels scanned out while palette 08h = color 8
     bool     color8_lit     = false; // ...and any of them was not black
+    struct MonSample { uint32_t rgb = 0; int pixels = 0; bool steady = true; };
+    MonSample mon[4][16];           // Test 22: picture for each monitor setting and IRGB color
+    int      mon_color      = -1;
+    int      mon_start      = 0;
     bool     hires_off_leak = false; // Any other visible color seen with graphics off
     // Test 14: for 32 frames, scan lines 5 and 11 of the first 7 text cells as {line 5, line 11}
     constexpr int ATTR_CELLS = 7, ATTR_FRAMES = 32;
@@ -1167,6 +1191,19 @@ int main(int argc, char** argv) {
             }
         }
 
+        // Test 22: 1,000 clocks per monitor setting, ignoring the first 50 after each change. The palette
+        // is written just before the port 0x036E report, so only the first pass is sampled
+        if (mon_color >= 0) {
+            const int t = cyc - mon_start;
+            if (last_cp == 0x0014 && dut->ce_pix && dut->vga_de && t < 4000 && t % 1000 >= 50) {
+                const uint32_t rgb = (dut->vga_r << 16) | (dut->vga_g << 8) | dut->vga_b;
+                MonSample& m = mon[dut->monitor_sel][mon_color];
+                if (m.pixels++ == 0) m.rgb = rgb;
+                else if (m.rgb != rgb) m.steady = false;
+            }
+            dut->monitor_sel = (last_cp == 0x0014) ? (t / 1000) % 4 : 0;
+        }
+
         if (dut->sd_wr & 0x4) hd1_writes++;
         dut->img_mounted = 0;
         if (hd2_mount) {
@@ -1259,6 +1296,9 @@ int main(int argc, char** argv) {
                 tmo.back().data = data;
             } else if (port == 0x036C && !tmo.empty()) {
                 tmo.back().irqs = data;
+            } else if (port == 0x036E) {
+                mon_color = data & 0xF;
+                mon_start = cyc;
             } else if (port == 0x0366) {
                 if (tmr_reports < 6) val_tmr[tmr_reports] = data;
                 tmr_reports++;
@@ -1269,7 +1309,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (last_cp == 0x0014) {
+        if (last_cp == 0x0015) {
             break;
         }
     }
@@ -1281,7 +1321,7 @@ int main(int argc, char** argv) {
     };
 
     printf("\n=== Tandy 2000 Full-System Simulation Results ===\n");
-    check("BIOS boot & final checkpoint",       last_cp == 0x0014,      last_cp,      0x0014);
+    check("BIOS boot & final checkpoint",       last_cp == 0x0015,      last_cp,      0x0015);
     check("System RAM R/W (0xA55A)",            val_ram == 0xA55A,      val_ram,      0xA55A);
     check("8255A PPI PCB rev (0x03)",           val_ppi_rev == 0x0003,  val_ppi_rev,  0x0003);
     check("8253 PIT speaker PCM toggle",        spkr_hi && spkr_lo,     spkr_hi && spkr_lo, 1);
@@ -1499,9 +1539,32 @@ int main(int argc, char** argv) {
         printf("\n");
     }
 
+    // Expected colors, worked out here from the IRGB value; the tints may be off by rounding
+    const char* mon_names[4] = {"Monitor: color", "Monitor: green", "Monitor: amber", "Monitor: unused setting is color"};
+    for (int sel = 0; sel < 4; sel++) {
+        int good = 0;
+        for (int c = 0; c < 16; c++) {
+            const double half = (c & 8) ? 85 : 0;
+            double rgb[3] = {((c & 4) ? 170 : 0) + half, ((c & 2) ? 170 : 0) + half, ((c & 1) ? 170 : 0) + half};
+            if (c == 8) rgb[0] = rgb[1] = rgb[2] = 0;
+            const double y = 0.30 * rgb[0] + 0.586 * rgb[1] + 0.114 * rgb[2];
+            if (sel == 1) { rgb[0] = y * 0.078; rgb[1] = y; rgb[2] = y * 0.157; }
+            if (sel == 2) { rgb[0] = y; rgb[1] = y * 0.69; rgb[2] = y * 0.0627; }
+            const MonSample& m = mon[sel][c];
+            bool ok = m.pixels >= 100 && m.steady;
+            for (int i = 0; i < 3; i++) {
+                const double off = rgb[i] - ((m.rgb >> (16 - 8 * i)) & 0xFF);
+                if (off > 4 || off < -4 || ((sel % 3) == 0 && off != 0)) ok = false;
+            }
+            if (ok) good++;
+            else printf("    monitor %d color %X: %06X, %d pixels, steady=%d\n", sel, c, m.rgb, m.pixels, m.steady);
+        }
+        check(mon_names[sel], good == 16, good, 16);
+    }
+
     delete dut;
     if (fails == 0) {
-        printf("\nALL 91 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 95 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);
