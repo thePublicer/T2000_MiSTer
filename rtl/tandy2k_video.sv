@@ -285,7 +285,7 @@ module tandy2k_video (
     logic [8:0]  line_cnt;          // 0..439
     logic [4:0]  row_idx;           // 0..24
     logic [4:0]  row_sl;            // 0..15 (scanline within character row)
-    logic [5:0]  frame_cnt;         // Frame counter for cursor/char blink
+    logic [4:0]  frame_cnt;         // Frame counter for cursor/char blink
 
     wire [3:0] char_dots_max = clkcnt ? 4'd7 : 4'd9;
 
@@ -347,14 +347,16 @@ module tandy2k_video (
     logic        cursor_latch;
     logic [7:0]  hires_sh0, hires_sh1, hires_sh2;
 
-    // Blink clocks (~2 Hz cursor blink, ~1 Hz character blink)
-    wire cursor_blink_on = !frame_cnt[4];
-    wire char_blink_off  = frame_cnt[5];
+    // Standard CRT9021 blink rates, in frames: cursor 1/16 (50/50 duty), character 1/32 (75/25 duty)
+    wire cursor_blink_on = !frame_cnt[3];
+    wire char_blink_off  = (frame_cnt[4:3] == 2'b11);
+
+    // Standard CRT9021 underline position (characters and underline cursor): scan line 11
+    wire underline_row   = (row_sl == 5'd11);
 
     // Row/column cursor match using CRT9007 R18h (row) and R19h (col)
     wire cursor_match = (row_idx == vpac_regs[24][4:0]) &&
-                        (next_char_col == vpac_regs[25][6:0]) &&
-                        cursor_blink_on;
+                        (next_char_col == vpac_regs[25][6:0]);
 
     /* verilator lint_off UNUSEDSIGNAL */
     logic unused_signals;
@@ -387,7 +389,7 @@ module tandy2k_video (
             line_cnt       <= 9'd0;
             row_idx        <= 5'd0;
             row_sl         <= 5'd0;
-            frame_cnt      <= 6'd0;
+            frame_cnt      <= 5'd0;
             drb_read_sel   <= 1'b0;
 
             dma_state      <= DMA_IDLE;
@@ -542,7 +544,8 @@ module tandy2k_video (
                     logic       dot_bit;
                     logic [7:0] attr_cur;
                     logic       curs_cur;
-                    logic       revid, blink_en, chabl, intens;
+                    logic       revid, blink_en, chabl, intens, undln, bkc, blc;
+                    logic       curs_on, curs_ul, curs_blk;
                     logic       fg;
                     logic [2:0] pal_idx;
                     logic [23:0] rgb;
@@ -562,15 +565,29 @@ module tandy2k_video (
                         curs_cur = cursor_latch;
                     end
 
+                    blc      = attr_cur[0];
+                    bkc      = attr_cur[1];
                     chabl    = attr_cur[2];
+                    undln    = (attr_cur[4:3] == 2'b11); // MS1:MS0
                     blink_en = attr_cur[5];
                     intens   = attr_cur[6];
                     revid    = attr_cur[7];
 
+                    // Cursor style: BKC = 1 reverse block / 0 underline, BLC = 1 steady / 0 blinking
+                    curs_on  = curs_cur && (blc || cursor_blink_on);
+                    curs_blk = curs_on && bkc;
+                    curs_ul  = curs_cur && !bkc && underline_row;
+
+                    // CRT9021 Table 1. A blinking cursor overrides character blink, and an underline
+                    // cursor takes precedence over the character underline on the same scan line.
                     fg = dot_bit;
-                    if (chabl || (blink_en && char_blink_off))
+                    if (undln && underline_row && !curs_ul)
+                        fg = 1'b1;
+                    if (chabl || (blink_en && char_blink_off && !(curs_cur && !blc)))
                         fg = 1'b0;
-                    fg = fg ^ revid ^ curs_cur;
+                    if (curs_ul && curs_on)
+                        fg = 1'b1;
+                    fg = fg ^ revid ^ curs_blk;
 
                     // Matches MAME vac_draw_character: pen[4 | (int << 1) | fg]
                     pal_idx = {1'b1, intens, fg};
@@ -591,7 +608,7 @@ module tandy2k_video (
                             line_cnt       <= 9'd0;
                             row_idx        <= 5'd0;
                             row_sl         <= 5'd0;
-                            frame_cnt      <= frame_cnt + 6'd1;
+                            frame_cnt      <= frame_cnt + 5'd1;
                             drb_read_sel   <= ~drb_read_sel;
                             vpac_frame_tmr <= 1'b0;
 

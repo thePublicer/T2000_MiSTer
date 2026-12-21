@@ -14,6 +14,7 @@
 //   10. Hi-Res graphics on/off bit (0x01A0 D4) blanks planes to palette entry 08h
 //   11. IRGB color 8 (intensity only) is black, as on the CM-1 monitor
 //   12. Keyboard: CAPS/NUM LOCK alternate action, BREAK, and \ | ` ~ from the PC keys
+//   13. CRT9021 text attributes: underline, reverse, blank, blink, and the four cursor styles
 //============================================================================
 
 #include <cstdint>
@@ -508,7 +509,39 @@ static std::vector<uint8_t> build_test_bios() {
     mov_dx_imm(rom, pc, 0x0190); mov_ax_imm(rom, pc, 0x0008); out_dx_al(rom, pc);
     report_checkpoint(rom, pc, 0x000E);
     wait_vretrace(false); wait_vretrace(true);
-    report_checkpoint(rom, pc, 0x000F); // ALL DONE!
+    report_checkpoint(rom, pc, 0x000F);
+
+    // Test 14: CRT9021 attributes. Row 0 holds char 0x01 (a vertical bar, 0x10 on every scan line) with
+    // different attributes; the cell under the cursor cycles through the four cursor styles, one per frame.
+    mov_dx_imm(rom, pc, 0x01A0); mov_ax_imm(rom, pc, 0x0000); out_dx_al(rom, pc); // Text mode
+    mov_dx_imm(rom, pc, 0x0188); mov_ax_imm(rom, pc, 0x0000); out_dx_al(rom, pc); // palette[4] black
+    mov_dx_imm(rom, pc, 0x0130); mov_ax_imm(rom, pc, 0x0000); out_dx_al(rom, pc); // Cursor row 0
+    mov_dx_imm(rom, pc, 0x0132); mov_ax_imm(rom, pc, 0x0006); out_dx_al(rom, pc); // Cursor col 6
+    mov_ax_imm(rom, pc, 0xF800); mov_es_ax(rom, pc);
+    mov_cx_imm(rom, pc, 16);
+    emit8(rom, pc, 0xBF); emit16(rom, pc, 0x0020);  // mov di, 0x0020 (char 0x01)
+    mov_ax_imm(rom, pc, 0x0010);
+    emit8(rom, pc, 0xF3); emit8(rom, pc, 0xAB);     // rep stosw
+    mov_ax_imm(rom, pc, 0x1EC0); mov_es_ax(rom, pc);
+    emit8(rom, pc, 0x31); emit8(rom, pc, 0xFF);     // xor di, di
+    // Normal, underline, reverse underline, blank underline, blink, blink underline, cursor cell
+    for (uint8_t attr : {0x0B, 0x1B, 0x9B, 0x1F, 0x2B, 0x3B, 0x28}) {
+        mov_ax_imm(rom, pc, static_cast<uint16_t>((attr << 8) | 0x01));
+        emit8(rom, pc, 0xAB);                       // stosw
+    }
+    report_checkpoint(rom, pc, 0x0010);
+    mov_cx_imm(rom, pc, 0);
+    size_t style_loop = pc;
+    emit8(rom, pc, 0x88); emit8(rom, pc, 0xC8);     // mov al, cl
+    emit8(rom, pc, 0x24); emit8(rom, pc, 0x03);     // and al, 3 (BKC:BLC)
+    emit8(rom, pc, 0x0C); emit8(rom, pc, 0x28);     // or al, 0x28 (normal character, blink)
+    emit8(rom, pc, 0x26); emit8(rom, pc, 0xA2); emit16(rom, pc, 0x000D); // mov es:[0x000D], al
+    wait_vretrace(false); wait_vretrace(true);
+    emit8(rom, pc, 0x41);                           // inc cx
+    emit8(rom, pc, 0x83); emit8(rom, pc, 0xF9); emit8(rom, pc, 32); // cmp cx, 32
+    emit8(rom, pc, 0x72); emit8(rom, pc, static_cast<uint8_t>(style_loop - (pc + 1))); // jb style_loop
+    report_checkpoint(rom, pc, 0x0011); // ALL DONE!
+    hlt(rom, pc);
     hlt(rom, pc);
 
     // --- Reset vector at 0x1FF0 (physical 0xFFFF0): JMP FAR 0xFE00:0x0000 ---
@@ -629,6 +662,11 @@ int main(int argc, char** argv) {
     bool     color8_seen    = false; // Visible pixels scanned out while palette 08h = color 8
     bool     color8_lit     = false; // ...and any of them was not black
     bool     hires_off_leak = false; // Any other visible color seen with graphics off
+    // Test 14: for 32 frames, scan lines 5 and 11 of the first 7 text cells as {line 5, line 11}
+    constexpr int ATTR_CELLS = 7, ATTR_FRAMES = 32;
+    std::vector<std::vector<uint16_t>> attr_frames;
+    std::vector<uint16_t> attr_cells(ATTR_CELLS, 0);
+    int      pix_x = 0, pix_y = 0;
     bool     kbd_injected   = false;
     bool     mouse_injected = false;
     // Keyboard event script, injected during the video tests after checkpoint 0x000B
@@ -655,7 +693,7 @@ int main(int argc, char** argv) {
     int      sd_serving     = 0; // bitmask 1=fd0, 4=hd2
     int      sd_byte_idx    = 0;
 
-    const int MAX_CYCLES = 6000000;
+    const int MAX_CYCLES = 50000000;
     for (int cyc = 0; cyc < MAX_CYCLES; cyc++) {
         tick();
 
@@ -712,6 +750,22 @@ int main(int argc, char** argv) {
                 color8_lit = true;
         }
 
+        if (dut->ce_pix && last_cp == 0x0010) {
+            if (dut->vga_de) {
+                const int cell = pix_x / 8;
+                if ((pix_y == 5 || pix_y == 11) && cell < ATTR_CELLS && dut->vga_r)
+                    attr_cells[cell] |= static_cast<uint16_t>(0x80 >> (pix_x % 8)) << (pix_y == 5 ? 8 : 0);
+                pix_x++;
+            } else if (pix_x) {
+                pix_x = 0;
+                pix_y++;
+            } else if (dut->vga_vblank && pix_y) {
+                attr_frames.push_back(attr_cells);
+                attr_cells.assign(ATTR_CELLS, 0);
+                pix_y = 0;
+            }
+        }
+
         // Observe debug I/O writes from test BIOS
         if (dut->dbg_io_wr) {
             uint16_t port = dut->dbg_bus_addr & 0xFFFF;
@@ -766,7 +820,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (last_cp == 0x000F) {
+        if (last_cp == 0x0011) {
             break;
         }
     }
@@ -778,7 +832,7 @@ int main(int argc, char** argv) {
     };
 
     printf("\n=== Tandy 2000 Full-System Simulation Results ===\n");
-    check("BIOS boot & final checkpoint",       last_cp == 0x000F,      last_cp,      0x000F);
+    check("BIOS boot & final checkpoint",       last_cp == 0x0011,      last_cp,      0x0011);
     check("System RAM R/W (0xA55A)",            val_ram == 0xA55A,      val_ram,      0xA55A);
     check("8255A PPI PCB rev (0x03)",           val_ppi_rev == 0x0003,  val_ppi_rev,  0x0003);
     check("8253 PIT speaker PCM toggle",        spkr_hi && spkr_lo,     spkr_hi && spkr_lo, 1);
@@ -810,6 +864,29 @@ int main(int argc, char** argv) {
     check("IRGB color 8 is black",               color8_seen && !color8_lit, color8_seen && !color8_lit, 1);
 
 
+    // Every frame of a cell must show 'on' or 'off', and 'off' must appear exactly n_off times
+    auto attr_check = [&](const char* name, int cell, int style, uint16_t on, uint16_t off, int n_off) {
+        int bad = (static_cast<int>(attr_frames.size()) == ATTR_FRAMES) ? 0 : 1, offs = 0;
+        for (size_t f = 0; f < attr_frames.size(); f++) {
+            if (style >= 0 && static_cast<int>(f % 4) != style) continue;
+            const uint16_t v = attr_frames[f][cell];
+            if (v == on) continue;
+            if (v == off) offs++; else bad++;
+        }
+        check(name, !bad && offs == n_off, offs, n_off);
+    };
+    attr_check("CRT9021 normal character",            0, -1, 0x1010, 0x1010, 0);
+    attr_check("CRT9021 underline (scan line 11)",    1, -1, 0x10FF, 0x10FF, 0);
+    attr_check("CRT9021 reverse underline",           2, -1, 0xEF00, 0xEF00, 0);
+    attr_check("CRT9021 blank hides underline",       3, -1, 0x0000, 0x0000, 0);
+    attr_check("CRT9021 blink (off 8 of 32)",         4, -1, 0x1010, 0x0000, 8);
+    attr_check("CRT9021 blink underline",             5, -1, 0x10FF, 0x0000, 8);
+    // Cursor cell also has BLINK set: ignored under a blinking cursor, active under a steady one
+    attr_check("CRT9021 cursor: blinking underline",  6,  0, 0x10FF, 0x1010, 4);
+    attr_check("CRT9021 cursor: steady underline",    6,  1, 0x10FF, 0x00FF, 2);
+    attr_check("CRT9021 cursor: blinking block",      6,  2, 0xEFEF, 0x1010, 4);
+    attr_check("CRT9021 cursor: steady block",        6,  3, 0xEFEF, 0xFFFF, 2);
+
     std::vector<uint8_t> kbd_exp = exp_locks;
     kbd_exp.insert(kbd_exp.end(), exp_syms.begin(), exp_syms.end());
     kbd_exp.insert(kbd_exp.end(), exp_break.begin(), exp_break.end());
@@ -833,7 +910,7 @@ int main(int argc, char** argv) {
 
     delete dut;
     if (fails == 0) {
-        printf("\nALL 29 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 39 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);

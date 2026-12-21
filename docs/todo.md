@@ -15,7 +15,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 - [x] `rtl/tandy2k_kbd.sv`: PS/2 Set-2 → Tandy 2000 HLE scancode translator (`PIC1 IR0`).
 - [x] `rtl/tandy2k_clkmouse.sv`: SAB3019-compatible 4-register BCD RTC (Month/Date/Hours/Minutes with full rollover and masked readback, synced from MiSTer `RTC`) + 3-button PS/2 mouse adapter (`0x02FC-0x02FF`, `PIC1 IR2`).
 - [x] `rtl/tandy2k_ddram.sv`: Configurable 128 KB–896 KB system RAM in MiSTer DDR3.
-- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 29/29 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
+- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 39/39 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
 
 ## 2. MiSTer FPGA Build & Hardware Verification
 
@@ -35,7 +35,8 @@ Living checklist of completed baseline features and planned work across FPGA har
 ## 3. Video Subsystem (`rtl/tandy2k_video.sv`)
 
 - [ ] Support remaining CRT9007 VPAC addressing modes (`addr_mode` `2'b01` and `2'b11`) in addition to Sequential (`2'b00`) and Contiguous Row Table (`2'b10`).
-- [ ] Implement remaining CRT9021B VAC text attributes (underline, strike-through, double-height/double-width, smooth scroll) and honor programmable VPAC timing and cursor scanline registers instead of fixed constants.
+- [x] Implement CRT9021B underline, the four BKC/BLC cursor styles, and datasheet blink rates.
+- [ ] Implement remaining CRT9021B VAC text attributes (wide/thin graphics modes, double-height/double-width, smooth scroll) and honor programmable VPAC timing and cursor scanline registers instead of fixed constants.
 - [ ] Verify and implement simultaneous Hi-Res + Text overlay (`vidouts` mixing) against the Tandy 2000 schematics and Technical Reference Manual.
 - [ ] Run compatibility testing with remaining graphical Tandy 2000 software (GW-BASIC graphics, Lotus 1-2-3, Flight Simulator; DeskMate II and Windows 1.01 verified in Section 8).
 
