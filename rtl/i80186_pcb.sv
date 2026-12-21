@@ -125,13 +125,15 @@ module i80186_pcb (
 
     assign tmr01_tick[0] = tmr_con[0][15] && (
         tmr_con[0][2] ? tmrin_rise[0] :
-        tmr_con[0][3] ? tmr2_ovf_pulse :
-                        ce_tmr
+        // EXT=0, RTG=0: TMRIN level gates counting (high = count, low = hold)
+        ((tmr_con[0][4] || tmrin[0]) &&
+         (tmr_con[0][3] ? tmr2_ovf_pulse : ce_tmr))
     );
     assign tmr01_tick[1] = tmr_con[1][15] && (
         tmr_con[1][2] ? tmrin_rise[1] :
-        tmr_con[1][3] ? tmr2_ovf_pulse :
-                        ce_tmr
+        // EXT=0, RTG=0: TMRIN level gates counting (high = count, low = hold)
+        ((tmr_con[1][4] || tmrin[1]) &&
+         (tmr_con[1][3] ? tmr2_ovf_pulse : ce_tmr))
     );
 
     assign tmr0_next_cnt = tmr_cnt[0] + 16'd1;
