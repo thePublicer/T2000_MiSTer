@@ -289,6 +289,13 @@ module tandy2k_video (
         drb_rd_q1 <= drb_buf1[drb_rd_col];
     end
 
+    // Row attributes (address bits 15:14 of each data row), kept alongside its row buffer
+    localparam logic [1:0] ROW_DH_TOP = 2'd2; // 0 = normal, 1 = double width only
+    localparam logic [1:0] ROW_DH_BOT = 2'd3; // Double height rows are always double width too
+    logic [1:0]  drb_attr [0:1];
+    wire  [1:0]  row_attr = drb_attr[drb_read_sel];
+    wire         row_dw   = (row_attr != 2'd0);
+
     logic [15:0] cur_cell;
     assign cur_cell = drb_read_sel ? drb_rd_q1 : drb_rd_q0;
 
@@ -325,9 +332,37 @@ module tandy2k_video (
     logic [8:0]  line_cnt;          // 0..439
     logic [4:0]  row_idx;           // 0..24
     logic [4:0]  row_sl;            // 0..15 (scanline within character row)
+    logic [4:0]  scroll_ofs;        // Smooth scroll offset in use this frame, 0 = none
     logic [4:0]  frame_cnt;         // Frame counter for cursor/char blink
 
     wire [3:0] char_dots_max = clkcnt ? 4'd7 : 4'd9;
+
+    // Scan line given to the character generator and the CRT9021. Double height rows advance every other
+    // line; the bottom half starts in the middle of the character
+    wire [5:0] row_lines = {1'b0, lines_per_row} + 6'd1;
+    logic [4:0] glyph_sl;
+    always_comb begin
+        case (row_attr)
+            ROW_DH_TOP: glyph_sl = {1'b0, row_sl[4:1]};
+            ROW_DH_BOT: glyph_sl = row_lines[5:1] + {1'b0, row_sl[4:1]};
+            default:    glyph_sl = row_sl;
+        endcase
+    end
+
+    // Smooth scroll (R0Bh bit 6 = 0): row R11h starts at scan line R17h[6:1] instead of 0, so everything
+    // below moves up. Row R12h then shows only the lines that made room for, and the rows after it stay
+    // in place. An offset past the end of the row (R17h bit 7) needs single row buffers, not fitted here.
+    wire [4:0] next_row      = (line_cnt == (TOTAL_LINES - 1)) ? 5'd0 : (row_idx + 5'd1);
+    wire       scroll_start  = !vpac_regs[11][6] && ({3'd0, next_row} == vpac_regs[17]) &&
+                               (vpac_regs[23][6:1] <= {1'b0, lines_per_row});
+    wire [4:0] next_row_sl   = scroll_start ? vpac_regs[23][5:1] : 5'd0;
+    wire [4:0] next_scroll   = scroll_start ? next_row_sl :
+                               (line_cnt == (TOTAL_LINES - 1)) ? 5'd0 : scroll_ofs;
+    wire       scroll_end    = (scroll_ofs != 5'd0) && ({3'd0, row_idx} == vpac_regs[18]);
+    wire [4:0] row_last_sl   = scroll_end ? (scroll_ofs - 5'd1) : lines_per_row;
+
+    // Frame timer: the last data row has been read, two data rows before vertical retrace
+    wire       last_row_read = ({1'b0, line_cnt} + 10'd1 + {3'd0, row_lines, 1'b0}) >= 10'(VISIBLE_LINES);
 
     // Row DMA fetch state
     typedef enum logic [2:0] {
@@ -355,18 +390,26 @@ module tandy2k_video (
     wire use_break2    = past_break2 && (!past_break1 || (vpac_regs[18] >= vpac_regs[16]));
     logic [13:0] seq_start;         // Address of the first row in this sequential area
     logic [4:0]  seq_row;           // Rows since that first row
+    logic [1:0]  seq_bits;          // Auxiliary Address bits 15:14
     always_comb begin
         if (use_break2) begin
             seq_start = {vpac_regs[20][5:0], vpac_regs[19]};
             seq_row   = dma_row - vpac_regs[18][4:0];
+            seq_bits  = vpac_regs[20][7:6];
         end else if (past_break1) begin
             seq_start = {vpac_regs[15][5:0], vpac_regs[14]};
             seq_row   = dma_row - vpac_regs[16][4:0];
+            seq_bits  = vpac_regs[15][7:6];
         end else begin
             seq_start = table_start;
             seq_row   = dma_row;
+            seq_bits  = 2'd0;
         end
     end
+    // 10 = even rows are top halves and odd rows bottom halves, 11 = the other way round
+    wire [1:0]  seq_attr   = seq_bits[1] ? {1'b1, dma_row[0] ^ seq_bits[0]} : seq_bits;
+    wire [13:0] seq_offset = {5'd0, seq_row, 4'd0} + {3'd0, seq_row, 6'd0}; // 80 characters per row
+    logic       dma_half;           // Double width: fetch 40 characters
 
     assign vram_req = (dma_state != DMA_IDLE) && (dma_state != DMA_SETUP);
     always_comb begin
@@ -393,10 +436,10 @@ module tandy2k_video (
     assign lookahead_col = (dot_cnt >= (char_dots_max - 4'd1))
                          ? ((raw_next_col < VISIBLE_CHARS) ? raw_next_col : 7'd0)
                          : next_char_col;
-    assign drb_rd_col    = lookahead_col;
+    assign drb_rd_col    = row_dw ? {1'b0, lookahead_col[6:1]} : lookahead_col;
 
     // Character RAM address for current cell and scanline
-    assign char_vid_addr = {cur_cell[7:0], row_sl[3:0]};
+    assign char_vid_addr = {cur_cell[7:0], glyph_sl[3:0]};
 
     // Hi-Res byte address: (y * 80) + sx = (y * 64 + y * 16) + sx
     // Word address = byte_addr[14:1], byte select = byte_addr[0]
@@ -434,7 +477,11 @@ module tandy2k_video (
         return dots;
     endfunction
 
-    wire [9:0] cell_dots = crt9021_dots(char_vid_q, cur_cell[12:11], row_sl[3:0]);
+    // Double width: each dot is sent twice, so a character covers an even and an odd column
+    wire [9:0] char_dots  = crt9021_dots(char_vid_q, cur_cell[12:11], glyph_sl[3:0]);
+    wire [9:0] half_dots  = !next_char_col[0] ? char_dots : clkcnt ? (char_dots << 4) : (char_dots << 5);
+    wire [9:0] cell_dots  = !row_dw ? char_dots : {{2{half_dots[9]}}, {2{half_dots[8]}}, {2{half_dots[7]}},
+                                                   {2{half_dots[6]}}, {2{half_dots[5]}}};
 
     // Shift registers loaded at dot_cnt == 0
     logic [9:0]  text_shift;
@@ -447,11 +494,15 @@ module tandy2k_video (
     wire char_blink_off  = (frame_cnt[4:3] == 2'b11);
 
     // Standard CRT9021 underline position (characters and underline cursor): scan line 11
-    wire underline_row   = (row_sl == 5'd11);
+    wire underline_row   = (glyph_sl == 5'd11);
 
     // Row/column cursor match using CRT9007 R18h (row) and R19h (col)
-    wire cursor_match = (row_idx == vpac_regs[24][4:0]) &&
-                        (next_char_col == vpac_regs[25][6:0]);
+    // With R0Bh bit 0 = 0, a cursor in the top half of a double height row covers the bottom half as well
+    wire [6:0] cursor_col   = row_dw ? {1'b0, next_char_col[6:1]} : next_char_col;
+    wire       cursor_match = (cursor_col == vpac_regs[25][6:0]) &&
+                              ((row_idx == vpac_regs[24][4:0]) ||
+                               (!vpac_regs[11][0] && (row_attr == ROW_DH_BOT) && (row_idx != 5'd0) &&
+                                ((row_idx - 5'd1) == vpac_regs[24][4:0])));
 
     /* verilator lint_off UNUSEDSIGNAL */
     logic unused_signals;
@@ -486,6 +537,7 @@ module tandy2k_video (
             line_cnt       <= 9'd0;
             row_idx        <= 5'd0;
             row_sl         <= 5'd0;
+            scroll_ofs     <= 5'd0;
             frame_cnt      <= 5'd0;
             drb_read_sel   <= 1'b0;
 
@@ -496,6 +548,9 @@ module tandy2k_video (
             dma_ptr_lo     <= 8'h00;
             dma_row        <= 5'd0;
             link_next      <= 14'd0;
+            dma_half       <= 1'b0;
+            drb_attr[0]    <= 2'd0;
+            drb_attr[1]    <= 2'd0;
 
             text_shift     <= 10'h000;
             attr_latch     <= 8'h00;
@@ -572,7 +627,9 @@ module tandy2k_video (
                         dma_tbl_addr <= (dma_row == 5'd0) ? table_start : link_next;
                 end else begin
                     dma_state    <= DMA_ROW_DATA;
-                    dma_row_base <= seq_start + ({9'd0, seq_row} * 14'd80);
+                    dma_row_base <= seq_start + ((seq_attr != 2'd0) ? (seq_offset >> 1) : seq_offset);
+                    dma_half     <= (seq_attr != 2'd0);
+                    drb_attr[!drb_read_sel] <= seq_attr;
                 end
             end else if (dma_state != DMA_IDLE && vram_ack) begin
                 case (dma_state)
@@ -585,10 +642,12 @@ module tandy2k_video (
                         // to the next row's entry, and this row's characters follow it.
                         link_next    <= {vram_rdata[5:0], dma_ptr_lo};
                         dma_row_base <= addr_mode[0] ? (dma_tbl_addr + 14'd2) : {vram_rdata[5:0], dma_ptr_lo};
+                        dma_half     <= (vram_rdata[7:6] != 2'd0);
+                        drb_attr[!drb_read_sel] <= vram_rdata[7:6];
                         dma_state    <= DMA_ROW_DATA;
                     end
                     DMA_ROW_DATA: begin
-                        if (dma_col == 7'd79) begin
+                        if (dma_col == (dma_half ? 7'd39 : 7'd79)) begin
                             dma_state <= DMA_IDLE;
                             dma_col   <= 7'd0;
                         end else begin
@@ -718,7 +777,8 @@ module tandy2k_video (
                             // Start of new frame (line 0)
                             line_cnt       <= 9'd0;
                             row_idx        <= 5'd0;
-                            row_sl         <= 5'd0;
+                            row_sl         <= next_row_sl;
+                            scroll_ofs     <= next_scroll;
                             frame_cnt      <= frame_cnt + 5'd1;
                             drb_read_sel   <= ~drb_read_sel;
                             vpac_frame_tmr <= 1'b0;
@@ -731,11 +791,10 @@ module tandy2k_video (
                         end else begin
                             line_cnt <= line_cnt + 9'd1;
 
-                            // Trigger vertical retrace / frame timer interrupt at start of vblank (line 400)
+                            // Trigger vertical retrace interrupt at start of vblank (line 400)
                             if (line_cnt == (VISIBLE_LINES - 1)) begin
-                                odd_field      <= ~odd_field;
-                                vpac_frame_tmr <= 1'b1;
-                                if (vpac_ie_vretrace || vpac_ie_frame)
+                                odd_field <= ~odd_field;
+                                if (vpac_ie_vretrace)
                                     vpac_irq_pend <= 1'b1;
                             end
 
@@ -749,13 +808,23 @@ module tandy2k_video (
 
                             // Advance character row / scanline within visible area
                             if (line_cnt < (VISIBLE_LINES - 1)) begin
-                                if (row_sl == lines_per_row) begin
-                                    row_sl       <= 5'd0;
+                                if (row_sl == row_last_sl) begin
+                                    row_sl       <= next_row_sl;
+                                    scroll_ofs   <= next_scroll;
                                     row_idx      <= row_idx + 5'd1;
                                     drb_read_sel <= ~drb_read_sel;
 
-                                    // Pre-fetch next row (row_idx + 2) into the now-free row buffer
-                                    if (vpac_started && !hires_en[1] && !dma_disable && (row_idx < 5'd23)) begin
+                                    // This boundary reads the last visible data row
+                                    if (last_row_read && !vpac_frame_tmr) begin
+                                        vpac_frame_tmr <= 1'b1;
+                                        if (vpac_ie_frame)
+                                            vpac_irq_pend <= 1'b1;
+                                    end
+
+                                    // Pre-fetch next row (row_idx + 2) into the now-free row buffer. Smooth
+                                    // scroll shows parts of two rows, so it needs one row more
+                                    if (vpac_started && !hires_en[1] && !dma_disable &&
+                                        (row_idx < ((next_scroll != 5'd0) ? 5'd24 : 5'd23))) begin
                                         dma_state <= DMA_SETUP;
                                         dma_row   <= row_idx + 5'd2;
                                     end

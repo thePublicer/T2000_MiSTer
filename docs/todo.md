@@ -15,7 +15,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 - [x] `rtl/tandy2k_kbd.sv`: PS/2 Set-2 → Tandy 2000 HLE scancode translator (`PIC1 IR0`).
 - [x] `rtl/tandy2k_clkmouse.sv`: SAB3019-compatible 4-register BCD RTC (Month/Date/Hours/Minutes with full rollover and masked readback, synced from MiSTer `RTC`) + 3-button PS/2 mouse adapter (`0x02FC-0x02FF`, `PIC1 IR2`).
 - [x] `rtl/tandy2k_ddram.sv`: Configurable 128 KB–896 KB system RAM in MiSTer DDR3.
-- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 117/117 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
+- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 131/131 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
 
 ## 2. MiSTer FPGA Build & Hardware Verification
 
@@ -34,9 +34,11 @@ Living checklist of completed baseline features and planned work across FPGA har
 
 ## 3. Video Subsystem (`rtl/tandy2k_video.sv`)
 
-- [x] Support all four CRT9007 VPAC addressing modes (Sequential, Sequential Roll, Contiguous Row Table, Linked List Row Table) and the two sequential breaks (R10h, R12h). The datasheet describes Sequential Roll the same way as Sequential, so both behave alike. The double-height/double-width bits in row addresses are still ignored (next open item).
+- [x] Support all four CRT9007 VPAC addressing modes (Sequential, Sequential Roll, Contiguous Row Table, Linked List Row Table) and the two sequential breaks (R10h, R12h). The datasheet describes Sequential Roll the same way as Sequential, so both behave alike.
 - [x] Implement CRT9021B underline, the four BKC/BLC cursor styles, and datasheet blink rates.
-- [ ] Implement remaining CRT9021B VAC text attributes (wide/thin graphics modes, double-height/double-width, smooth scroll) and honor programmable VPAC timing and cursor scanline registers instead of fixed constants.
+- [x] Implement CRT9021B wide and thin graphics modes.
+- [x] Implement double-height/double-width rows, smooth scroll (as used by DOS; the flag at `0:048E` turns it on), and the CRT9007 frame timer two data rows before vertical retrace.
+- [ ] Honor the programmable VPAC timing registers (R00h-R09h) instead of fixed constants, and implement the page blank function (R0Bh bit 6 = 1).
 - [ ] Verify and implement simultaneous Hi-Res + Text overlay (`vidouts` mixing) against the Tandy 2000 schematics and Technical Reference Manual.
 - [ ] Run compatibility testing with remaining graphical Tandy 2000 software (GW-BASIC graphics, Lotus 1-2-3, Flight Simulator; DeskMate II and Windows 1.01 verified in Section 8).
 
