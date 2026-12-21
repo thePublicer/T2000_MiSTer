@@ -111,6 +111,10 @@ module tandy2k_top #(
     output logic        led_fdd1,
     output logic        led_hd,
 
+    // Virtual printer: 1-clk pulse per printed byte
+    output logic        lpr_valid,
+    output logic [7:0]  lpr_data,
+
     // Debug / simulation observation ports
     output logic [19:0] dbg_bus_addr,
     output logic [15:0] dbg_bus_data,
@@ -630,10 +634,11 @@ module tandy2k_top #(
     /* verilator lint_off UNUSEDSIGNAL */
     logic [7:0] ppi_pa_out, ppi_pb_out;
     /* verilator lint_on UNUSEDSIGNAL */
+    logic       lpr_ack_n, lpr_busy;
 
     always_comb begin
         case (pb_sel)
-            2'd0:    ppi_pb_in = 8'h38; // LPINEN: printer ready/online (not busy, not PE, select=1, fault=1, ack=1)
+            2'd0:    ppi_pb_in = {lpr_busy, 3'b011, lpr_ack_n, 3'b000}; // LPINEN: BUSY, no paper-out, select, no fault, ACK*
             2'd1:    ppi_pb_in = kbdin; // KBDINEN: keyboard scancode
             2'd2:    ppi_pb_in = 8'h03; // PORTINEN: PCB revision 0x03
             default: ppi_pb_in = 8'h00;
@@ -653,7 +658,19 @@ module tandy2k_top #(
         .pb_in  (ppi_pb_in),
         .pb_out (ppi_pb_out),
         .pc_out (ppi_pc_out),
-        .pc_in  (8'h40) // _LPRACK high
+        .pc_in  ({1'b0, lpr_ack_n, 6'd0})
+    );
+
+    // PC0 = 1 turns the bus buffer (U8) towards the printer; otherwise its data lines float high
+    tandy2k_printer printer (
+        .clk       (clk_sys),
+        .reset     (cpu_reset),
+        .pc7       (ppi_pc_out[7]),
+        .data      (ppi_pc_out[0] ? ppi_pa_out : 8'hFF),
+        .ack_n     (lpr_ack_n),
+        .busy      (lpr_busy),
+        .out_valid (lpr_valid),
+        .out_data  (lpr_data)
     );
 
     // --- Intel 8272A Floppy Disk Controller (0x0030-0x0033, DMA 0x0080, TC 0x0004) ---

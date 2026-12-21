@@ -21,8 +21,9 @@
 //   15. Boot ROM 02.00.00 display-page table: 896 KB entry added only when 896 KB is selected
 //   16. CRT9021 wide and thin graphics modes and backfill dots, with 8 and 10 dots per character
 //   17. Floppy motor-on status (ST3 bit 3): off at start, on after a read, off HUT + 3 s later
+//   18. Printer port: 8255A Mode 1 handshake by interrupt and by polling, and a Mode 0 software strobe
 //
-//  The ROM reports through debug ports 0x0358-0x037E (unused PCS6* range, so they never time out)
+//  The ROM reports through debug ports 0x0356-0x037E (unused PCS6* range, so they never time out)
 //============================================================================
 
 #include <algorithm>
@@ -30,7 +31,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <vector>
+#include <string>
 #include <vector>
 
 #include "Vtandy2k_top.h"
@@ -173,6 +174,35 @@ static std::vector<uint8_t> build_test_bios() {
     emit8(rom, tisr, 0x5A); // pop dx
     emit8(rom, tisr, 0x58); // pop ax
     iret(rom, tisr);
+
+    // --- Printer ISR at 0xFE00:0x1F00 (vector 0x4B from cascaded PIC1 IR3): counts in [0x0516] and sends
+    // the next byte of the string at cs:[0x0518], or disables the 8255A interrupt at its end ---
+    size_t pisr = 0x1F00;
+    emit8(rom, pisr, 0x50); // push ax
+    emit8(rom, pisr, 0x52); // push dx
+    emit8(rom, pisr, 0x56); // push si
+    emit8(rom, pisr, 0xFF); emit8(rom, pisr, 0x06); emit16(rom, pisr, 0x0516); // inc word [0x0516]
+    emit8(rom, pisr, 0x8B); emit8(rom, pisr, 0x36); emit16(rom, pisr, 0x0518); // mov si, [0x0518]
+    emit8(rom, pisr, 0x2E); emit8(rom, pisr, 0xAC);                            // lodsb cs:[si]
+    emit8(rom, pisr, 0x89); emit8(rom, pisr, 0x36); emit16(rom, pisr, 0x0518); // mov [0x0518], si
+    emit8(rom, pisr, 0x84); emit8(rom, pisr, 0xC0);                            // test al, al
+    emit8(rom, pisr, 0x74); emit8(rom, pisr, 0x04);                            // jz +4
+    out_imm_al(rom, pisr, 0x50);
+    emit8(rom, pisr, 0xEB); emit8(rom, pisr, 0x04);                            // jmp +4
+    emit8(rom, pisr, 0xB0); emit8(rom, pisr, 0x0C);                            // mov al, 0x0C (reset PC6 = INTE)
+    out_imm_al(rom, pisr, 0x56);
+    mov_ax_imm(rom, pisr, 0x0020);
+    out_imm_al(rom, pisr, 0x70);
+    mov_dx_imm(rom, pisr, 0xFF22);
+    mov_ax_imm(rom, pisr, 0x8000);
+    out_dx_ax(rom, pisr);
+    emit8(rom, pisr, 0x5E); // pop si
+    emit8(rom, pisr, 0x5A); // pop dx
+    emit8(rom, pisr, 0x58); // pop ax
+    iret(rom, pisr);
+    size_t pstr = 0x1F60;
+    for (char c : std::string("Hi!\n")) emit8(rom, pstr, static_cast<uint8_t>(c));
+    emit8(rom, pstr, 0);
 
     // --- Main BIOS entry at 0xFE00:0x0000 ---
     size_t pc = 0x0000;
@@ -530,6 +560,45 @@ static std::vector<uint8_t> build_test_bios() {
     }
     report_st3(0);
 
+    // Printer port. Port reads go to port 0x0356
+    auto report_in = [&](uint8_t port) {
+        in_al_imm(rom, pc, port);
+        mov_dx_imm(rom, pc, 0x0356); out_dx_al(rom, pc);
+    };
+    auto wait_printer = [&]() { // Until not BUSY
+        size_t poll = pc;
+        in_al_imm(rom, pc, 0x52);
+        emit8(rom, pc, 0xA8); emit8(rom, pc, 0x80);           // test al, 0x80
+        emit8(rom, pc, 0x75); emit8(rom, pc, static_cast<uint8_t>(poll - (pc + 1))); // jnz poll
+    };
+    mov_ax_imm(rom, pc, 0x1F00); mov_mem_ax(rom, pc, 0x012C); // IVT[0x4B]
+    mov_ax_imm(rom, pc, 0xFE00); mov_mem_ax(rom, pc, 0x012E);
+    mov_ax_imm(rom, pc, 0x0000); mov_mem_ax(rom, pc, 0x0516);
+    mov_ax_imm(rom, pc, 0x1F60); mov_mem_ax(rom, pc, 0x0518);
+    mov_ax_imm(rom, pc, 0x00F6); out_imm_al(rom, pc, 0x72);   // Unmask PIC1 IR0 and IR3
+    mov_ax_imm(rom, pc, 0x00AA); out_imm_al(rom, pc, 0x56);   // Mode 1 output, as DOS programs it
+    mov_ax_imm(rom, pc, 0x0001); out_imm_al(rom, pc, 0x54);   // Data buffer outwards, printer status on Port B
+    report_in(0x54);                                          // OBF* high, INTE off
+    report_in(0x52);                                          // Printer ready
+    mov_ax_imm(rom, pc, 0x000D); out_imm_al(rom, pc, 0x56);   // INTE on: the interrupt chain prints the string
+    mov_cx_imm(rom, pc, 6000);
+    emit8(rom, pc, 0xE2); emit8(rom, pc, 0xFE);               // loop $
+    mov_ax_mem(rom, pc, 0x0516);
+    mov_dx_imm(rom, pc, 0x0356); out_dx_ax(rom, pc);          // Interrupts: one per byte and one at the end
+    mov_ax_imm(rom, pc, 0x0050); out_imm_al(rom, pc, 0x50);   // 'P', polled
+    report_in(0x54);                                          // OBF* low
+    report_in(0x52);                                          // BUSY
+    wait_printer();
+    report_in(0x54);                                          // OBF* high again
+    mov_ax_imm(rom, pc, 0x0082); out_imm_al(rom, pc, 0x56);   // Mode 0: PC7 falls with the buffer inwards
+    wait_printer();
+    mov_ax_imm(rom, pc, 0x0081); out_imm_al(rom, pc, 0x54);
+    mov_ax_imm(rom, pc, 0x0051); out_imm_al(rom, pc, 0x50);   // 'Q'
+    mov_ax_imm(rom, pc, 0x0001); out_imm_al(rom, pc, 0x54);   // Software strobe
+    wait_printer();
+    mov_ax_imm(rom, pc, 0x0002); out_imm_al(rom, pc, 0x54);   // Back to the keyboard
+    mov_ax_imm(rom, pc, 0x00FE); out_imm_al(rom, pc, 0x72);
+
     // Bus timeout: six accesses, each reported as start (0x0368), data (0x036A), IRQ count (0x036C)
     mov_ax_imm(rom, pc, 0x1EC0); mov_mem_ax(rom, pc, 0x01DC); // IVT[0x77]
     mov_ax_imm(rom, pc, 0xFE00); mov_mem_ax(rom, pc, 0x01DE);
@@ -828,7 +897,8 @@ int main(int argc, char** argv) {
     struct TimeoutProbe { int start, end; uint16_t data, irqs; };
     std::vector<TimeoutProbe> tmo;
     std::vector<uint16_t> rom_words;
-    std::vector<uint8_t>  st3;
+    std::vector<uint8_t>  st3, printed;
+    std::vector<uint16_t> lpr_reads;
     std::vector<int>      motor_marks;
     bool     kbd_injected   = false;
     bool     mouse_injected = false;
@@ -889,6 +959,8 @@ int main(int argc, char** argv) {
         }
 
         // Observe AC-coupled speaker PCM toggle
+        if (dut->lpr_valid) printed.push_back(dut->lpr_data);
+
         int16_t pcm_s = static_cast<int16_t>(dut->audio_l);
         if (pcm_s > 0) spkr_hi = true;
         if (pcm_s < 0) spkr_lo = true;
@@ -986,6 +1058,8 @@ int main(int argc, char** argv) {
                 val_mouse_hdr = data;
             } else if (port == 0x0362) {
                 val_mouse_dxy = data;
+            } else if (port == 0x0356) {
+                lpr_reads.push_back(data);
             } else if (port == 0x035C) {
                 st3.push_back(data & 0xFF);
             } else if (port == 0x035E) {
@@ -1100,6 +1174,25 @@ int main(int argc, char** argv) {
         check(motor_names[i], steps >= motor_steps[i] - 1 && steps <= motor_steps[i] + 1, steps, motor_steps[i]);
     }
 
+    // Printer port reads: Port C, Port B, interrupt count, then Port C, Port B, Port C around a polled byte.
+    // The very first byte is the strobe from Test 2 selecting Mode 0, 0xFF the one from selecting it again.
+    const std::vector<uint16_t> lpr_exp = {0x81, 0x38, 5, 0x01, 0xB8, 0x81};
+    static const char* const lpr_names[6] = {"8255A Mode 1 status, buffer empty", "Printer ready",
+                                             "Printer interrupts for 4 bytes", "8255A Mode 1 status, buffer full",
+                                             "Printer busy", "8255A Mode 1 status, acknowledged"};
+    for (size_t i = 0; i < 6; i++) {
+        int got = (lpr_reads.size() == 6) ? lpr_reads[i] : 0xFFFF;
+        if (i != 2) got &= 0xFF;
+        check(lpr_names[i], lpr_reads.size() == 6 && got == lpr_exp[i], got, lpr_exp[i]);
+    }
+    const std::vector<uint8_t> print_exp = {0xFF, 'H', 'i', '!', '\n', 'P', 0xFF, 'Q'};
+    check("Printed bytes (count)", printed == print_exp, static_cast<int>(printed.size()), static_cast<int>(print_exp.size()));
+    if (printed != print_exp) {
+        printf("    printed:");
+        for (uint8_t c : printed) printf(" %02X", c);
+        printf("\n");
+    }
+
     // Every frame of a cell must show 'on' or 'off', and 'off' must appear exactly n_off times
     auto attr_check = [&](const char* name, int cell, int style, uint16_t on, uint16_t off, int n_off) {
         int bad = (static_cast<int>(attr_frames.size()) == ATTR_FRAMES) ? 0 : 1, offs = 0;
@@ -1179,7 +1272,7 @@ int main(int argc, char** argv) {
 
     delete dut;
     if (fails == 0) {
-        printf("\nALL 63 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 70 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);

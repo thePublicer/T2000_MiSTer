@@ -130,6 +130,7 @@ RTL_FILES := \
 	../rtl/i8259a.sv \
 	../rtl/i8253_pit.sv \
 	../rtl/i8255a_ppi.sv \
+	../rtl/tandy2k_printer.sv \
 	../rtl/i8251a_uart.sv \
 	../rtl/i8272_fdc.sv \
 	../rtl/tandy2k_hdc.sv \

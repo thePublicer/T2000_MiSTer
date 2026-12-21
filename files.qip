@@ -9,6 +9,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/i8272_fdc.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/tandy2k_hdc.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/tandy2k_kbd.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/tandy2k_clkmouse.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/tandy2k_printer.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/tandy2k_video.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/tandy2k_ddram.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/tandy2k_top.sv

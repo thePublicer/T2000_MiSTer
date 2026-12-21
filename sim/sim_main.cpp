@@ -26,6 +26,7 @@
 //    --shot-frames <f1,f2,...> Save intermediate frames as <base>_f<N>.png
 //    --keys <f:tok,...>        Inject timed PS/2 keystrokes (headless/scripted)
 //    --wav <out.wav>           Record stereo 16-bit PCM audio to WAV
+//    --printer <out.bin>       Save everything sent to the printer port
 //    --trace <out.vcd>         Write VCD waveform trace (if built with TRACE=1)
 //    --log-io / --log-fdc / --log-hdc / --log-vpac  Subsystem trace logs
 //============================================================================
@@ -746,6 +747,7 @@ void print_usage(const char *prog) {
         << "  --mouse <f:dx:dy:b,...>   Inject timed PS/2 mouse events (b: 1=L, 2=R, 4=M)\n"
         << "  --swap-fdd0 <f:path[:ro]> Swap Floppy A: image at frame f (optional :ro)\n"
         << "  --wav <out.wav>           Record stereo 16-bit PCM audio to WAV\n"
+        << "  --printer <out.bin>       Save everything sent to the printer port\n"
         << "  --trace <out.vcd>         Write VCD waveform trace (requires TRACE=1 build)\n"
         << "  --log-io                  Log all I/O accesses\n"
         << "  --log-fdc                 Log 8272A FDC I/O (0x0030-0x0033, 0x0080, 0x0004)\n"
@@ -791,6 +793,7 @@ int main(int argc, char **argv) {
 
     std::string screenshot_path;
     std::string wav_path;
+    std::string printer_path;
     std::string trace_path;
     std::vector<ScriptKeyEvent> script_keys;
     std::vector<ScriptMouseEvent> script_mouse;
@@ -892,6 +895,8 @@ int main(int argc, char **argv) {
             }
         } else if (arg == "--wav") {
             wav_path = need_val("--wav");
+        } else if (arg == "--printer") {
+            printer_path = need_val("--printer");
         } else if (arg == "--trace") {
             trace_path = need_val("--trace");
         } else if (arg == "--log-io") {
@@ -1128,6 +1133,14 @@ int main(int argc, char **argv) {
     uint64_t wav_phase = 0;
     int64_t wav_sum_l = 0, wav_sum_r = 0, wav_sum_n = 0;
     const bool record_wav = !wav_path.empty();
+    std::ofstream printer_out;
+    if (!printer_path.empty()) {
+        printer_out.open(printer_path, std::ios::binary);
+        if (!printer_out) {
+            std::cerr << "Error: cannot write printer output: " << printer_path << "\n";
+            return 1;
+        }
+    }
 
     // Virtual SD card state
     int sd_active_drv = -1;
@@ -1489,6 +1502,11 @@ int main(int argc, char **argv) {
                             static_cast<unsigned long long>(cycles),
                             is_wr ? "WR" : "RD", port, data);
             }
+        }
+
+        if (printer_out.is_open() && dut->lpr_valid) {
+            printer_out.put(static_cast<char>(dut->lpr_data));
+            printer_out.flush();
         }
 
         // Audio decimation

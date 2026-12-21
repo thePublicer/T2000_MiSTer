@@ -277,6 +277,8 @@ tandy2k_top #(.USE_EXT_RAM(1'b1)) tandy2k
 	.led_fdd1         (led_fdd1),
 	.led_hd           (led_hd),
 
+	.lpr_valid        (),
+	.lpr_data         (),
 	.dbg_bus_addr     (),
 	.dbg_bus_data     (),
 	.dbg_io_wr        (),

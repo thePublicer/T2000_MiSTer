@@ -15,7 +15,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 - [x] `rtl/tandy2k_kbd.sv`: PS/2 Set-2 → Tandy 2000 HLE scancode translator (`PIC1 IR0`).
 - [x] `rtl/tandy2k_clkmouse.sv`: SAB3019-compatible 4-register BCD RTC (Month/Date/Hours/Minutes with full rollover and masked readback, synced from MiSTer `RTC`) + 3-button PS/2 mouse adapter (`0x02FC-0x02FF`, `PIC1 IR2`).
 - [x] `rtl/tandy2k_ddram.sv`: Configurable 128 KB–896 KB system RAM in MiSTer DDR3.
-- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 63/63 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
+- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 70/70 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
 
 ## 2. MiSTer FPGA Build & Hardware Verification
 
@@ -52,7 +52,8 @@ Living checklist of completed baseline features and planned work across FPGA har
 
 - [ ] `rtl/tandy2k_clkmouse.sv`: Test `CLOCKGET`, `CLOCKSET`, and `MOUSE.SYS` in MS-DOS 2.11 *(SAB3019 BCD minute/hour/date/month rollover, `MOUSE.EXE`, and Windows 1.01 `TANMOUSE.DRV` verified — see Sections 7–8)*.
 - [ ] `rtl/tandy2k_kbd.sv`: Verify full Tandy 2000 special key mappings (`HOLD`, `PRINT`, `F1`–`F12`, numeric keypad, `Ctrl+Alt+Del`), typematic repeat, and keyboard LED handling.
-- [ ] `rtl/i8251a_uart.sv` & `rtl/i8255a_ppi.sv`: Add regression tests for 8251A TX/RX loopback with the 8253 Ch1 baud clock and 8255A Centronics printer handshake.
+- [ ] `rtl/i8251a_uart.sv`: Add regression tests for 8251A TX/RX loopback with the 8253 Ch1 baud clock.
+- [ ] `rtl/tandy2k_printer.sv`: Printed bytes are only captured in the simulator (`--printer`); on MiSTer `lpr_valid`/`lpr_data` go nowhere yet.
 - [ ] Audit `s80x86` 80186 instruction timing and 8.000 MHz pacing accuracy against real Tandy 2000 hardware.
 
 ## 6. Verilator Simulator & Documentation (`sim/`, `Readme.md`)
