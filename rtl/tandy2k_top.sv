@@ -74,21 +74,23 @@ module tandy2k_top #(
     input  logic        uart_ri,        // Port 0x0000 R bit 0: RI*  (0 = ringing)
     input  logic        uart_dcd,       // Port 0x0000 R bit 1: DCD* (0 = carrier present)
 
-    // Virtual Drives (MiSTer hps_io VDNUM=3, BLKSZ=2: 0=A:, 1=B:, 2=HD C:)
-    input  logic [2:0]  img_mounted,
+    // Virtual Drives (MiSTer hps_io VDNUM=4, BLKSZ=2: 0=A:, 1=B:, 2=HD C:, 3=HD D:)
+    input  logic [3:0]  img_mounted,
     input  logic        img_readonly,
     input  logic [63:0] img_size,
     output logic [31:0] sd_lba0,
     output logic [31:0] sd_lba1,
     output logic [31:0] sd_lba2,
-    output logic [2:0]  sd_rd,
-    output logic [2:0]  sd_wr,
-    input  logic [2:0]  sd_ack,
+    output logic [31:0] sd_lba3,
+    output logic [3:0]  sd_rd,
+    output logic [3:0]  sd_wr,
+    input  logic [3:0]  sd_ack,
     input  logic [8:0]  sd_buff_addr,
     input  logic [7:0]  sd_buff_dout,
     output logic [7:0]  sd_buff_din0,
     output logic [7:0]  sd_buff_din1,
     output logic [7:0]  sd_buff_din2,
+    output logic [7:0]  sd_buff_din3,
     input  logic        sd_buff_wr,
 
     // Video output
@@ -120,6 +122,7 @@ module tandy2k_top #(
     output logic [15:0] dbg_bus_data,
     output logic        dbg_io_wr,
     output logic        dbg_io_rd,
+    output logic        dbg_io_word,            // 1 = 16-bit I/O cycle, 0 = byte
     output logic        dbg_mem_wr,
     output logic [15:0] dbg_last_io_addr,
     output logic [15:0] dbg_last_io_data,
@@ -732,18 +735,20 @@ module tandy2k_top #(
         .hdc_int      (hdc_int),
         .hdc_bdrq     (hdc_bdrq),
         .hd_led       (led_hd),
-        .img_mounted  (img_mounted[2]),
+        .img_mounted  (img_mounted[3:2]),
         .img_readonly (img_readonly),
         .img_size     (img_size),
         .sd_lba       (sd_lba2),
-        .sd_rd        (sd_rd[2]),
-        .sd_wr        (sd_wr[2]),
-        .sd_ack       (sd_ack[2]),
+        .sd_rd        (sd_rd[3:2]),
+        .sd_wr        (sd_wr[3:2]),
+        .sd_ack       (sd_ack[3:2]),
         .sd_buff_addr (sd_buff_addr),
         .sd_buff_dout (sd_buff_dout),
         .sd_buff_din  (sd_buff_din2),
         .sd_buff_wr   (sd_buff_wr)
     );
+    assign sd_lba3      = sd_lba2;      // One controller, one sector buffer
+    assign sd_buff_din3 = sd_buff_din2;
 
     // --- Clock / Mouse Adapter (0x02FC-0x02FF) ---
     logic [7:0] clkmouse_rdata;
@@ -1176,8 +1181,14 @@ module tandy2k_top #(
     // =========================================================================
     // Debug Observation Ports
     // =========================================================================
-    assign dbg_bus_addr = {data_m_addr, 1'b0};
-    assign dbg_bus_data = data_m_wr_en ? data_m_data_out : data_m_data_in;
+    // I/O cycles (CPU or DMA): the byte address and the data of that cycle, a byte in bits 7:0
+    wire [15:0] dbg_io_lanes = io_wr ? io_wdata : io_rdata_comb;
+    assign dbg_io_word  = (io_be == 2'b11);
+    assign dbg_bus_addr = io_active ? {4'd0, io_addr} : {data_m_addr, 1'b0};
+    assign dbg_bus_data = !io_active          ? (data_m_wr_en ? data_m_data_out : data_m_data_in)
+                        : dbg_io_word         ? dbg_io_lanes
+                        : (io_be == 2'b10)    ? {8'h00, dbg_io_lanes[15:8]}
+                        :                       {8'h00, dbg_io_lanes[7:0]};
     assign dbg_io_wr    = io_wr_s;
     assign dbg_io_rd    = io_rd_s;
     assign dbg_mem_wr   = mem_req && mem_wr && mem_ack;
@@ -1188,7 +1199,7 @@ module tandy2k_top #(
             dbg_last_io_data <= 16'h0000;
         end else if (io_wr_s) begin
             dbg_last_io_addr <= io_addr;
-            dbg_last_io_data <= io_wdata;
+            dbg_last_io_data <= dbg_bus_data;
         end
     end
 

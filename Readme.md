@@ -13,7 +13,7 @@ MiSTer FPGA core for the **1983 Tandy TRS-80 Model 2000 / 2000HD** personal comp
 | Parallel / KBD Mux | `rtl/i8255a_ppi.sv`, `rtl/tandy2k_printer.sv` | `0x0050-0x0057`: Centronics Port A with Mode 1 handshake (`PIC1 IR3`) to an always-ready virtual printer, muxed Port B (printer status / keyboard scancode / PCB rev `0x03`), Port C control |
 | Serial | `rtl/i8251a_uart.sv` | `0x0010-0x0013`: Intel 8251A USART (`rxrdy \|\| txrdy` → `PIC0 IR2`) |
 | Floppy Controller | `rtl/i8272_fdc.sv` | `0x0030-0x0033` (MSR/FIFO), `0x0080` (DMA), `0x0004` (`FLDTC`): Intel 8272A dual 720 KB QD floppy drives |
-| Hard Disk (2000HD) | `rtl/tandy2k_hdc.sv` | `0x026C` (reset), `0x0270-0x027F`: WD1010/WD1100-11 HDC (`PIC0 IR6`, DMA ch 3) |
+| Hard Disk (2000HD) | `rtl/tandy2k_hdc.sv` | `0x026C` (reset), `0x0270-0x027F`: WD1010/WD1100-11 HDC (`PIC0 IR6`, DMA ch 3), two drives (`C:`, `D:`) |
 | Video | `rtl/tandy2k_video.sv` | SMC CRT9007 VPAC (`0x0100-0x017F` low) + Address Control (`0x0100-0x017F` high) + dual CRT9212 DRB + CRT9021B VAC text mode (80x25, 4 KB char RAM at `0xF8000`) + 3-plane 640x400 8-color Hi-Res board (`0xE0000-0xE7FFF`, palette `0x0180-0x018F`, plane select `0x01A0`) |
 | Keyboard | `rtl/tandy2k_kbd.sv` | PS/2 Set-2 → Tandy 2000 HLE scancode translator (`PIC1 IR0`) |
 | Clock / Mouse | `rtl/tandy2k_clkmouse.sv` | `0x02FC-0x02FF`: SAB3019-compatible RTC (synced from MiSTer `RTC`) + PS/2 mouse (`PIC1 IR2`) |
@@ -74,14 +74,15 @@ fsutil file createnew hd20m.img 21411840
 
 1. Mount a Tandy 2000 MS-DOS 2.11 system disk containing `HFORMAT.COM` in Drive A: and the blank `.img`/`.hdv` in Hard Disk C: (on MiSTer OSD under `Mount Hard Disk C:`, or in the simulator via `--fdd0 dos211_hd.imd --hdd hd10m.img`).
 2. Boot from Floppy A:, then run Tandy's hard disk utility (`HFORMAT /S /B`, as used by `CONFIGHD.BAT`) to low-level format, partition, and install MS-DOS onto Drive C:. (Note: Tandy 2000 MS-DOS 2.11 uses `HFORMAT` rather than IBM `FDISK`, and a blank unformatted image will return `Bad unit error reading drive C` if accessed before `HFORMAT` initializes it.)
-3. On exit in the Verilator simulator (or on eject in the ImGui Drives window), any writes to a writable raw `.img`/`.hdv` file are automatically flushed back to disk.
+3. For a second hard disk, mount another image as Hard Disk D: (`--hdd2` in the simulator) and format it with `HFORMAT D:`. With only one disk, MS-DOS waits out a timeout for the missing drive while booting (about 0.7 s on this core).
+4. On exit in the Verilator simulator (or on eject in the ImGui Drives window), any writes to a writable raw `.img`/`.hdv` file are automatically flushed back to disk.
 
 ## Simulation & Verification
 
 Requires `verilator` and `g++`. For the interactive SDL2 GUI simulator, install `libsdl2-dev` (and optionally `libpng-dev` and `pkg-config`):
 
 ```bash
-# Run the 70 automated full-system hardware regression tests
+# Run the 83 automated full-system hardware regression tests
 make -C sim test
 
 # Build the interactive SDL2 + Dear ImGui Verilator simulator
@@ -101,7 +102,7 @@ make -C sim sim
 ./sim/build/Vtandy2k_sim --headless --bios boot.rom --fdd0 dos211.img --frames 10 --screenshot out.png
 ```
 
-Notable CLI options: `--bios`, `--rom-lo`/`--rom-hi`, `--fdd0`, `--fdd1`, `--hdd`, `--fdd0-ro`, `--fdd1-ro`, `--hdd-ro`, `--ram <128..896>`, `--no-hdc`, `--gui`/`--headless`, `--no-imgui`, `--no-audio`, `--scale <N>`, `--monitor <color|green|amber>`, `--scanlines`, `--cycles <N>`, `--frames <N>`, `--screenshot <out.png>`, `--wav <out.wav>`, `--printer <out.bin>`, `--log-io`, `--log-fdc`, `--log-hdc`, `--log-vpac`.
+Notable CLI options: `--bios`, `--rom-lo`/`--rom-hi`, `--fdd0`, `--fdd1`, `--hdd`, `--hdd2`, `--fdd0-ro`, `--fdd1-ro`, `--hdd-ro`, `--hdd2-ro`, `--ram <128..896>`, `--no-hdc`, `--gui`/`--headless`, `--no-imgui`, `--no-audio`, `--scale <N>`, `--monitor <color|green|amber>`, `--scanlines`, `--cycles <N>`, `--frames <N>`, `--screenshot <out.png>`, `--wav <out.wav>`, `--printer <out.bin>`, `--log-io`, `--log-fdc`, `--log-hdc`, `--log-vpac`.
 
 ### GUI Hotkeys
 

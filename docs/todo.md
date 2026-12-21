@@ -15,7 +15,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 - [x] `rtl/tandy2k_kbd.sv`: PS/2 Set-2 → Tandy 2000 HLE scancode translator (`PIC1 IR0`).
 - [x] `rtl/tandy2k_clkmouse.sv`: SAB3019-compatible 4-register BCD RTC (Month/Date/Hours/Minutes with full rollover and masked readback, synced from MiSTer `RTC`) + 3-button PS/2 mouse adapter (`0x02FC-0x02FF`, `PIC1 IR2`).
 - [x] `rtl/tandy2k_ddram.sv`: Configurable 128 KB–896 KB system RAM in MiSTer DDR3.
-- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 70/70 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
+- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 83/83 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
 
 ## 2. MiSTer FPGA Build & Hardware Verification
 
@@ -44,7 +44,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 
 - [ ] Run end-to-end tests of `HFORMAT /S /B` on blank 10 MB and 20 MB WD1010 images, direct boot from Drive C:, `CHKDSK C:`, and write-back persistence.
 - [ ] Verify WD1010 DMA channel 3 (`hdc_bdrq` → `busdmarq[3]`) transfers and multi-sector reads/writes across head and cylinder boundaries (including `reg_seccnt == 0` → 256 sectors).
-- [ ] Investigate optional Drive 1 (`SDH=0x28`) support and MS-DOS 2.11 `IO.SYS` Drive 1 probe timeout behavior (~41M cycles polling `0x027E` when only Drive 0 is mounted).
+- [x] Second hard disk (Drive 1, `SDH=0x28`): OSD `Mount Hard Disk D:` / simulator `--hdd2`, with its own geometry and write-protect. `HFORMAT D:` and file copies verified in MS-DOS 2.11. The ~41M-cycle `0x027E` poll when only Drive 0 is mounted is `IO.SYS`'s own timeout (16 x 65,536 polls for `DRDY`+`SC`), so it is left as is.
 - [ ] Evaluate support for additional WD1010 drive geometries beyond 10 MB (`306 × 4 × 17`) and 20 MB (`615 × 4 × 17`).
 - [ ] Verify floppy write and format (`FORMAT TRACK`) operations along with `.IMD` / raw `.IMG` write-back workflows.
 
@@ -82,7 +82,7 @@ Tested in Verilator (`Vtandy2k_sim --headless`, Rev 2 BIOS, 256 KB RAM) using `D
 
 ### Open Issues / Follow-Ups Discovered
 - [ ] **Complete interactive diagnostic passes**: Run full `DIAG2000.OBJ` keyboard/memory/beeper tests, `JHDSYS.EXE`/`HDDIAG.EXE` sector read/write tests, and `PITT.OBJ` Output Test with simulated RS-232 loopback.
-- [ ] **`dbg_bus_addr` odd-byte port logging**: `dbg_bus_addr` in `rtl/tandy2k_top.sv` is `{data_m_addr, 1'b0}`, so `sim_main.cpp --log-io` prints odd-byte ports (e.g., `0x02FF`, `0x02FD`) masked to their even word address (`0x02FE`, `0x02FC`). Expose `io_be[1]` (or A0) if exact byte-port logging is needed.
+- [x] **I/O port logging**: `--log-io` shows the exact byte port (odd ports included), 2-digit byte or 4-digit word data, the real data of port reads, and the port address of DMA cycles.
 
 ## 8. Software Compatibility Findings (DeskMate & Windows 1.01)
 

@@ -9,6 +9,7 @@
 //    --fdd0-ro / --fdd1-ro     Mount Floppy A:/B: read-only
 //    --hdd <file>              Mount WD1010 Hard Disk C: (10 MB / 20 MB raw)
 //    --hdd-ro                  Mount Hard Disk C: read-only
+//    --hdd2 <file> / --hdd2-ro  Second hard disk, D:
 //    --ram <128..896>          System RAM size in KB (default: 768)
 //    --no-hdc                  Disable Tandy 2000HD WD1010 HDC
 //    --gui / --headless        Enable SDL2 GUI (default if built with SDL2)
@@ -725,6 +726,8 @@ void print_usage(const char *prog) {
         << "  --fdd0-ro / --fdd1-ro     Mount Floppy A:/B: read-only\n"
         << "  --hdd <file>              Mount WD1010 Hard Disk C: (10 MB / 20 MB raw)\n"
         << "  --hdd-ro                  Mount Hard Disk C: read-only\n"
+        << "  --hdd2 <file>             Mount second Hard Disk D: (10 MB / 20 MB raw)\n"
+        << "  --hdd2-ro                 Mount Hard Disk D: read-only\n"
         << "  --ram <KB>                RAM size: 128,256,384,512,640,768,896 (default: 768)\n"
         << "  --no-hdc                  Disable Tandy 2000HD WD1010 HDC\n\n"
         << "Display & Audio:\n"
@@ -766,8 +769,8 @@ int main(int argc, char **argv) {
     std::string rom_hi_path;
     std::string fdd_path[2];
     bool fdd_ro[2] = {false, false};
-    std::string hdd_path;
-    bool hdd_ro = false;
+    std::string hdd_path[2];
+    bool hdd_ro[2] = {false, false};
 
     int ram_kb = 768;
     bool hdc_en = true;
@@ -836,9 +839,13 @@ int main(int argc, char **argv) {
         } else if (arg == "--fdd1-ro") {
             fdd_ro[1] = true;
         } else if (arg == "--hdd") {
-            hdd_path = need_val("--hdd");
+            hdd_path[0] = need_val("--hdd");
         } else if (arg == "--hdd-ro") {
-            hdd_ro = true;
+            hdd_ro[0] = true;
+        } else if (arg == "--hdd2") {
+            hdd_path[1] = need_val("--hdd2");
+        } else if (arg == "--hdd2-ro") {
+            hdd_ro[1] = true;
         } else if (arg == "--ram") {
             ram_kb = std::atoi(need_val("--ram").c_str());
         } else if (arg == "--no-hdc") {
@@ -951,8 +958,8 @@ int main(int argc, char **argv) {
         std::cerr << "Warning: expected 8192-byte Tandy 2000 BIOS ROM, got " << bios_rom.size() << " bytes.\n";
     }
 
-    // Load virtual drives (0=Floppy A:, 1=Floppy B:, 2=HD C:)
-    VirtualDrive drives[3];
+    // Load virtual drives (0=Floppy A:, 1=Floppy B:, 2=HD C:, 3=HD D:)
+    VirtualDrive drives[4];
     std::string toast_msg;
     for (int d = 0; d < 2; ++d) {
         if (!fdd_path[d].empty()) {
@@ -964,13 +971,15 @@ int main(int argc, char **argv) {
             std::cout << "FD" << char('A' + d) << ": " << msg << "\n";
         }
     }
-    if (!hdd_path.empty()) {
-        std::string msg;
-        if (!drives[2].load(hdd_path, hdd_ro, msg)) {
-            std::cerr << "Error: " << msg << "\n";
-            return 1;
+    for (int h = 0; h < 2; ++h) {
+        if (!hdd_path[h].empty()) {
+            std::string msg;
+            if (!drives[2 + h].load(hdd_path[h], hdd_ro[h], msg)) {
+                std::cerr << "Error: " << msg << "\n";
+                return 1;
+            }
+            std::cout << "HD " << char('C' + h) << ": " << msg << "\n";
         }
-        std::cout << "HDC: " << msg << "\n";
     }
 
     // Create DUT
@@ -1075,7 +1084,7 @@ int main(int argc, char **argv) {
         dut->ioctl_download = 0;
         for (int i = 0; i < 8; ++i) tick();
 
-        for (int d = 0; d < 3; ++d) {
+        for (int d = 0; d < 4; ++d) {
             if (drives[d].mounted) pulse_mount(d);
         }
         push_host_rtc();
@@ -1163,18 +1172,20 @@ int main(int argc, char **argv) {
     auto get_sd_lba = [&](int d) -> uint32_t {
         if (d == 0) return dut->sd_lba0;
         if (d == 1) return dut->sd_lba1;
-        return dut->sd_lba2;
+        if (d == 2) return dut->sd_lba2;
+        return dut->sd_lba3;
     };
 
     auto get_sd_din = [&](int d) -> uint8_t {
         if (d == 0) return dut->sd_buff_din0;
         if (d == 1) return dut->sd_buff_din1;
-        return dut->sd_buff_din2;
+        if (d == 2) return dut->sd_buff_din2;
+        return dut->sd_buff_din3;
     };
 
     auto service_sd = [&]() {
         if (sd_active_drv < 0) {
-            for (int d = 0; d < 3; ++d) {
+            for (int d = 0; d < 4; ++d) {
                 uint8_t mask = static_cast<uint8_t>(1U << d);
                 if (dut->sd_rd & mask) {
                     sd_active_drv = d;
@@ -1275,10 +1286,12 @@ int main(int argc, char **argv) {
             ui.floppy_dirty[d] = drives[d].dirty;
             ui.floppy_imd[d] = drives[d].imd_decoded;
         }
-        ui.hd_path = drives[2].path;
-        ui.hd_size = drives[2].data.size();
-        ui.hd_ro = drives[2].readonly;
-        ui.hd_dirty = drives[2].dirty;
+        for (int h = 0; h < 2; ++h) {
+            ui.hd_path[h] = drives[2 + h].path;
+            ui.hd_size[h] = drives[2 + h].data.size();
+            ui.hd_ro[h] = drives[2 + h].readonly;
+            ui.hd_dirty[h] = drives[2 + h].dirty;
+        }
         ui.status_toast = toast_msg;
 #endif
     };
@@ -1374,20 +1387,22 @@ int main(int argc, char **argv) {
             }
             toast_msg = std::string("FD") + char('A' + d) + ": " + msg;
         }
-        if (ui.req_eject_hd) {
-            ui.req_eject_hd = false;
-            drives[2].eject();
-            pulse_mount(2);
-            toast_msg = "Ejected Hard Disk C:";
+        if (ui.req_eject_hd >= 0 && ui.req_eject_hd < 2) {
+            int h = ui.req_eject_hd;
+            ui.req_eject_hd = -1;
+            drives[2 + h].eject();
+            pulse_mount(2 + h);
+            toast_msg = std::string("Ejected Hard Disk ") + char('C' + h) + ":";
         }
-        if (ui.req_mount_hd) {
-            ui.req_mount_hd = false;
-            drives[2].flush_if_dirty();
+        if (ui.req_mount_hd >= 0 && ui.req_mount_hd < 2) {
+            int h = ui.req_mount_hd;
+            ui.req_mount_hd = -1;
+            drives[2 + h].flush_if_dirty();
             std::string msg;
-            if (drives[2].load(ui.req_mount_hd_path, ui.req_mount_hd_ro, msg)) {
-                pulse_mount(2);
+            if (drives[2 + h].load(ui.req_mount_hd_path, ui.req_mount_hd_ro, msg)) {
+                pulse_mount(2 + h);
             }
-            toast_msg = "HDC: " + msg;
+            toast_msg = std::string("HD ") + char('C' + h) + ": " + msg;
         }
 #endif
     };
@@ -1498,7 +1513,7 @@ int main(int argc, char **argv) {
             bool match_hdc  = (port == 0x026C || (port >= 0x0270 && port <= 0x027F));
             bool match_vpac = (port >= 0x0100 && port <= 0x01AF);
             if (log_io || (log_fdc && match_fdc) || (log_hdc && match_hdc) || (log_vpac && match_vpac)) {
-                std::printf("[%llu] IO %s 0x%04X = 0x%04X\n",
+                std::printf(dut->dbg_io_word ? "[%llu] IO %s 0x%04X = 0x%04X\n" : "[%llu] IO %s 0x%04X = 0x%02X\n",
                             static_cast<unsigned long long>(cycles),
                             is_wr ? "WR" : "RD", port, data);
             }
@@ -1597,7 +1612,7 @@ int main(int argc, char **argv) {
     }
 
     // Flush dirty raw disk images on exit
-    for (int d = 0; d < 3; ++d) {
+    for (int d = 0; d < 4; ++d) {
         drives[d].flush_if_dirty();
     }
 

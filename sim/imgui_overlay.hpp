@@ -63,10 +63,10 @@ struct UiState {
     bool floppy_ro[2] = {false, false};
     bool floppy_dirty[2] = {false, false};
     bool floppy_imd[2] = {false, false};
-    std::string hd_path;
-    size_t hd_size = 0;
-    bool hd_ro = false;
-    bool hd_dirty = false;
+    std::string hd_path[2];
+    size_t hd_size[2] = {0, 0};
+    bool hd_ro[2] = {false, false};
+    bool hd_dirty[2] = {false, false};
 
     // Live subsystem log toggles (bound to sim_main flags)
     bool *log_io = nullptr;
@@ -85,10 +85,10 @@ struct UiState {
     bool req_mount_floppy_ro = false;
     int req_eject_floppy_drv = -1;
 
-    bool req_mount_hd = false;
+    int req_mount_hd = -1;     // 0 = C:, 1 = D:
     std::string req_mount_hd_path;
     bool req_mount_hd_ro = false;
-    bool req_eject_hd = false;
+    int req_eject_hd = -1;
 
     std::string status_toast;
 };
@@ -336,7 +336,9 @@ private:
                 ImGui::Separator();
                 ImGui::TextDisabled("A: %s", ui.floppy_path[0].empty() ? "<empty>" : basename_cstr(ui.floppy_path[0]));
                 ImGui::TextDisabled("B: %s", ui.floppy_path[1].empty() ? "<empty>" : basename_cstr(ui.floppy_path[1]));
-                ImGui::TextDisabled("C: %s", ui.hd_path.empty() ? "<none>" : basename_cstr(ui.hd_path));
+                for (int h = 0; h < 2; ++h) {
+                    ImGui::TextDisabled("%c: %s", 'C' + h, ui.hd_path[h].empty() ? "<none>" : basename_cstr(ui.hd_path[h]));
+                }
                 ImGui::EndMenu();
             }
 
@@ -362,7 +364,7 @@ private:
             }
             draw_led_dot("A", ui.led_fdd0, ImVec4(0.30f, 0.95f, 0.45f, 1.0f)); ImGui::SameLine(0.0f, 4.0f);
             draw_led_dot("B", ui.led_fdd1, ImVec4(0.30f, 0.95f, 0.45f, 1.0f)); ImGui::SameLine(0.0f, 4.0f);
-            draw_led_dot("C", ui.led_hd,   ImVec4(1.00f, 0.55f, 0.20f, 1.0f)); ImGui::SameLine(0.0f, 10.0f);
+            draw_led_dot("HD", ui.led_hd,   ImVec4(1.00f, 0.55f, 0.20f, 1.0f)); ImGui::SameLine(0.0f, 10.0f);
             ImGui::TextDisabled("%dx%d | %.1f FPS | %.2f MHz", ui.video_w, ui.video_h, ui.fps, ui.mhz);
 
             ImGui::EndMainMenuBar();
@@ -386,7 +388,7 @@ private:
             ImGui::SameLine();
             draw_led_dot("[FDD A]", ui.led_fdd0, ImVec4(0.30f, 0.95f, 0.45f, 1.0f)); ImGui::SameLine();
             draw_led_dot("[FDD B]", ui.led_fdd1, ImVec4(0.30f, 0.95f, 0.45f, 1.0f)); ImGui::SameLine();
-            draw_led_dot("[HD C]",  ui.led_hd,   ImVec4(1.00f, 0.55f, 0.20f, 1.0f));
+            draw_led_dot("[HD]",  ui.led_hd,   ImVec4(1.00f, 0.55f, 0.20f, 1.0f));
 
             ImGui::Separator();
             if (ImGui::Button(ui.paused ? "Resume" : "Pause")) ui.paused = !ui.paused;
@@ -438,26 +440,30 @@ private:
             }
             ImGui::Separator();
 
-            ImGui::Text("WD1010 Hard Disk C: %s", ui.hd_path.empty() ? "<none>" : ui.hd_path.c_str());
-            if (ui.hd_size > 0) {
-                ImGui::TextDisabled("  %.1f MB%s%s",
-                                    static_cast<double>(ui.hd_size) / (1024.0 * 1024.0),
-                                    ui.hd_ro ? " [RO]" : "",
-                                    ui.hd_dirty ? " [modified]" : "");
-            }
-            ImGui::SetNextItemWidth(270.0f);
-            ImGui::InputText("##hd_path", hd_buf_, sizeof(hd_buf_));
-            ImGui::SameLine();
-            ImGui::Checkbox("RO##hd", &hd_ro_);
-            ImGui::SameLine();
-            if (ImGui::Button("Mount##hd") && hd_buf_[0] != '\0') {
-                ui.req_mount_hd = true;
-                ui.req_mount_hd_path = hd_buf_;
-                ui.req_mount_hd_ro = hd_ro_;
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Eject##hd")) {
-                ui.req_eject_hd = true;
+            for (int h = 0; h < 2; ++h) {
+                ImGui::PushID(100 + h);
+                ImGui::Text("WD1010 Hard Disk %c: %s", 'C' + h, ui.hd_path[h].empty() ? "<none>" : ui.hd_path[h].c_str());
+                if (ui.hd_size[h] > 0) {
+                    ImGui::TextDisabled("  %.1f MB%s%s",
+                                        static_cast<double>(ui.hd_size[h]) / (1024.0 * 1024.0),
+                                        ui.hd_ro[h] ? " [RO]" : "",
+                                        ui.hd_dirty[h] ? " [modified]" : "");
+                }
+                ImGui::SetNextItemWidth(270.0f);
+                ImGui::InputText("##hd_path", hd_buf_[h], sizeof(hd_buf_[h]));
+                ImGui::SameLine();
+                ImGui::Checkbox("RO##hd", &hd_ro_[h]);
+                ImGui::SameLine();
+                if (ImGui::Button("Mount##hd") && hd_buf_[h][0] != '\0') {
+                    ui.req_mount_hd = h;
+                    ui.req_mount_hd_path = hd_buf_[h];
+                    ui.req_mount_hd_ro = hd_ro_[h];
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Eject##hd")) {
+                    ui.req_eject_hd = h;
+                }
+                ImGui::PopID();
             }
 
             if (!ui.status_toast.empty()) {
@@ -477,7 +483,7 @@ private:
             ImGui::BulletText("CPU        : Intel 80186 (s80x86)");
             ImGui::BulletText("BIOS ROM   : %s", ui.bios_path.empty() ? "<none>" : basename_cstr(ui.bios_path));
             ImGui::BulletText("System RAM : %d KB", ui.ram_kb);
-            ImGui::BulletText("HDC (C:)   : %s", ui.hdc_en ? "Enabled (WD1010)" : "Disabled");
+            ImGui::BulletText("HDC (C: D:): %s", ui.hdc_en ? "Enabled (WD1010)" : "Disabled");
             ImGui::BulletText("Video      : CRT9007 VPAC + 3-plane Hi-Res");
 
             ImGui::Separator();
@@ -546,8 +552,8 @@ private:
 
     char mount_buf_[2][512] = {{0}, {0}};
     bool mount_ro_[2] = {false, false};
-    char hd_buf_[512] = {0};
-    bool hd_ro_ = false;
+    char hd_buf_[2][512] = {{0}, {0}};
+    bool hd_ro_[2] = {false, false};
 };
 
 } // namespace tandy2k_imgui

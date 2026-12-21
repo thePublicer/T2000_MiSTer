@@ -671,7 +671,7 @@ public:
             title, sizeof(title),
             "Tandy 2000 | %dx%d | %.1f FPS | %.2f MHz | FD:%c%c HD:%c | %s | %s",
             video_w, video_h, fps, mhz,
-            fdd0 ? 'A' : '-', fdd1 ? 'B' : '-', hd ? 'C' : '-',
+            fdd0 ? 'A' : '-', fdd1 ? 'B' : '-', hd ? '*' : '-',
             (audio_dev_ == 0) ? "NoAudio" : (audio_muted ? "Muted" : "Audio"),
             mouse_grabbed_ ? "Mouse GRABBED (RCtrl=release)" : "Click=Mouse"
         );

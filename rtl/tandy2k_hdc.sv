@@ -15,7 +15,9 @@
 //
 //  Interrupt: INTRQ -> PIC0 IR6 (HDCINT06)
 //  DMA:       BDRQ  -> busdmarq[3]
-//  Storage:   MiSTer hps_io virtual drive 2 (512-byte sectors)
+//  Storage:   MiSTer hps_io virtual drives 2 and 3 (512-byte sectors)
+//  Drives:    SDH bits [4:3] select drive 0 (internal, C:) or 1 (external, D:). The board has
+//             connectors for these two only, so drives 2 and 3 are never ready.
 //  Default geometry: Tandon TM502 (306 cyls x 4 heads x 17 spt = 10 MB)
 //============================================================================
 
@@ -39,14 +41,14 @@ module tandy2k_hdc (
     output logic        hdc_bdrq,       // -> busdmarq[3]
     output logic        hd_led,
 
-    // MiSTer hps_io virtual disk 2 (BLKSZ=2 = 512 B sectors)
-    input  logic        img_mounted,
+    // MiSTer hps_io virtual disks, one bit per drive (BLKSZ=2 = 512 B sectors)
+    input  logic [1:0]  img_mounted,
     input  logic        img_readonly,
     input  logic [63:0] img_size,
     output logic [31:0] sd_lba,
-    output logic        sd_rd,
-    output logic        sd_wr,
-    input  logic        sd_ack,
+    output logic [1:0]  sd_rd,
+    output logic [1:0]  sd_wr,
+    input  logic [1:0]  sd_ack,
     input  logic [8:0]  sd_buff_addr,
     input  logic [7:0]  sd_buff_dout,
     output logic [7:0]  sd_buff_din,
@@ -63,7 +65,7 @@ module tandy2k_hdc (
     assign buf_host_wr = cs_wr && (addr == 3'd0);
 
     always_ff @(posedge clk) begin
-        if (sd_ack && sd_buff_wr)
+        if ((|sd_ack) && sd_buff_wr)
             sec_buf[sd_buff_addr] <= sd_buff_dout;
         else if (buf_host_wr)
             sec_buf[buf_ptr] <= wdata;
@@ -76,11 +78,11 @@ module tandy2k_hdc (
     assign sd_buff_din = sd_din_q;
 
     // Drive geometry & mount status (persists across CPU/OSD reset)
-    logic        mounted   = 1'b0;
-    logic        readonly  = 1'b0;
-    logic [15:0] max_cyls  = 16'd306;
-    logic [3:0]  num_heads = 4'd4;
-    logic [5:0]  spt       = 6'd17;
+    logic [1:0]  mounted   = 2'b00;
+    logic [1:0]  readonly  = 2'b00;
+    logic [1:0]  is_20mb   = 2'b00;
+    localparam logic [3:0] num_heads = 4'd4;
+    localparam logic [5:0] spt       = 6'd17;
 
     // WD1010 Task File registers
     logic [7:0]  reg_err;
@@ -110,11 +112,14 @@ module tandy2k_hdc (
 
     hdc_state_t  state;
     logic        multi_sec;
+    logic        xfer_drive;    // Drive of the sector transfer in progress
+    logic        xfer_rd, xfer_wr;
 
     wire [1:0]  sel_drive = reg_sdh[4:3];
     wire [2:0]  sel_head  = reg_sdh[2:0];
     wire [15:0] sel_cyl   = {reg_cylhi, reg_cyllo};
-    wire        drv_ready = hdc_en && mounted && (sel_drive == 2'd0);
+    wire [15:0] max_cyls  = is_20mb[sel_drive[0]] ? 16'd615 : 16'd306;
+    wire        drv_ready = hdc_en && !sel_drive[1] && mounted[sel_drive[0]];
     wire        id_valid  = (sel_cyl < max_cyls) && ({1'b0, sel_head} < num_heads);
 
     // Compute LBA = ((cyl * num_heads) + head) * spt + (secnum - 1)
@@ -122,6 +127,9 @@ module tandy2k_hdc (
                         + {24'd0, (reg_secnum > 8'd0) ? (reg_secnum - 8'd1) : 8'd0};
 
     assign sd_lba   = cur_lba;
+    assign sd_rd    = {xfer_rd && xfer_drive, xfer_rd && !xfer_drive};
+    assign sd_wr    = {xfer_wr && xfer_drive, xfer_wr && !xfer_drive};
+    wire   xfer_ack = sd_ack[xfer_drive];
     assign hdc_int  = intrq && hdc_en;
     assign hdc_bdrq = st_drq && hdc_en;
     assign hd_led   = (state != ST_IDLE);
@@ -158,26 +166,18 @@ module tandy2k_hdc (
 
     /* verilator lint_off UNUSEDSIGNAL */
     logic unused_hdc;
-    assign unused_hdc = reg_precomp[0] | max_cyls[0];
+    assign unused_hdc = reg_precomp[0];
     /* verilator lint_on UNUSEDSIGNAL */
 
-    // Mount / unmount virtual hard disk (persists across CPU/OSD reset)
+    // Mount / unmount virtual hard disks (persists across CPU/OSD reset)
+    // Tandon TM502 (10 MB = 306x4x17) or 20 MB (615x4x17)
     always_ff @(posedge clk) begin
-        if (img_mounted) begin
-            if (img_size == 64'd0) begin
-                mounted <= 1'b0;
-            end else begin
-                mounted  <= 1'b1;
-                readonly <= img_readonly;
-                // Tandon TM502 (10 MB = 306x4x17) or 20 MB (615x4x17)
-                if (img_size > 64'd12000000) begin
-                    max_cyls  <= 16'd615;
-                    num_heads <= 4'd4;
-                    spt       <= 6'd17;
-                end else begin
-                    max_cyls  <= 16'd306;
-                    num_heads <= 4'd4;
-                    spt       <= 6'd17;
+        for (int d = 0; d < 2; d++) begin
+            if (img_mounted[d]) begin
+                mounted[d] <= (img_size != 64'd0);
+                if (img_size != 64'd0) begin
+                    readonly[d] <= img_readonly;
+                    is_20mb[d]  <= (img_size > 64'd12000000);
                 end
             end
         end
@@ -201,8 +201,9 @@ module tandy2k_hdc (
             intrq       <= 1'b0;
             state       <= ST_IDLE;
             multi_sec   <= 1'b0;
-            sd_rd       <= 1'b0;
-            sd_wr       <= 1'b0;
+            xfer_drive  <= 1'b0;
+            xfer_rd     <= 1'b0;
+            xfer_wr     <= 1'b0;
         end else begin
             // Master reset strobe (0x026C)
             // Resets SDH to Drive 0, Head 0, 512B (matches MAME wd1010/tandy2k_hdc mr_w)
@@ -218,15 +219,15 @@ module tandy2k_hdc (
                 intrq     <= 1'b0;
                 state     <= ST_IDLE;
                 multi_sec <= 1'b0;
-                sd_rd     <= 1'b0;
-                sd_wr     <= 1'b0;
+                xfer_rd   <= 1'b0;
+                xfer_wr   <= 1'b0;
             end else begin
                 // SD card handshakes
                 case (state)
                     ST_SD_RD: begin
-                        if (sd_ack) begin
-                            sd_rd <= 1'b0;
-                        end else if (!sd_rd) begin
+                        if (xfer_ack) begin
+                            xfer_rd <= 1'b0;
+                        end else if (!xfer_rd) begin
                             // SD read complete -> sector ready for host/DMA
                             buf_ptr <= 9'd0;
                             st_busy <= 1'b0;
@@ -237,9 +238,9 @@ module tandy2k_hdc (
                     end
 
                     ST_SD_WR: begin
-                        if (sd_ack) begin
-                            sd_wr <= 1'b0;
-                        end else if (!sd_wr) begin
+                        if (xfer_ack) begin
+                            xfer_wr <= 1'b0;
+                        end else if (!xfer_wr) begin
                             // SD write complete
                             if (multi_sec && (reg_seccnt != 8'd1)) begin
                                 reg_seccnt <= reg_seccnt - 8'd1;
@@ -294,7 +295,7 @@ module tandy2k_hdc (
                                             reg_secnum <= reg_secnum + 8'd1;
                                         end
                                         st_busy <= 1'b1;
-                                        sd_rd   <= 1'b1;
+                                        xfer_rd <= 1'b1;
                                         state   <= ST_SD_RD;
                                     end else begin
                                         reg_seccnt <= 8'd0;
@@ -323,7 +324,7 @@ module tandy2k_hdc (
                                 if (state == ST_HOST_WR) begin
                                     st_drq  <= 1'b0;
                                     st_busy <= 1'b1;
-                                    sd_wr   <= 1'b1;
+                                    xfer_wr <= 1'b1;
                                     state   <= ST_SD_WR;
                                 end else if (state == ST_FMT_WR) begin
                                     // Write Format interleave table received
@@ -346,6 +347,7 @@ module tandy2k_hdc (
                         3'd6: reg_sdh     <= wdata;
                         3'd7: begin
                             // WD1010 Command Register
+                            xfer_drive <= sel_drive[0];
                             buf_ptr <= 9'd0;
                             st_err  <= 1'b0;
                             reg_err <= 8'h00;
@@ -387,12 +389,12 @@ module tandy2k_hdc (
                                             multi_sec <= wdata[2];
                                             st_busy   <= 1'b1;
                                             st_drq    <= 1'b0;
-                                            sd_rd     <= 1'b1;
+                                            xfer_rd   <= 1'b1;
                                             state     <= ST_SD_RD;
                                         end
                                     end
                                     4'h3: begin // Write Sector
-                                        if (readonly) begin
+                                        if (readonly[sel_drive[0]]) begin
                                             st_err  <= 1'b1;
                                             reg_err <= 8'h04; // Aborted
                                             intrq   <= 1'b1;
@@ -417,7 +419,7 @@ module tandy2k_hdc (
                                         state   <= ST_IDLE;
                                     end
                                     4'h5: begin // Write Format (expects 512-byte interleave table)
-                                        if (readonly) begin
+                                        if (readonly[sel_drive[0]]) begin
                                             st_err  <= 1'b1;
                                             reg_err <= 8'h04; // Aborted
                                             intrq   <= 1'b1;

@@ -22,8 +22,10 @@
 //   16. CRT9021 wide and thin graphics modes and backfill dots, with 8 and 10 dots per character
 //   17. Floppy motor-on status (ST3 bit 3): off at start, on after a read, off HUT + 3 s later
 //   18. Printer port: 8255A Mode 1 handshake by interrupt and by polling, and a Mode 0 software strobe
+//   19. Second hard disk (SDH drive 1): not ready, then its own image, geometry, reads and writes
+//   20. Bus observation ports: odd byte ports, read data, and DMA I/O cycles
 //
-//  The ROM reports through debug ports 0x0356-0x037E (unused PCS6* range, so they never time out)
+//  The ROM reports through debug ports 0x0350-0x037E (unused PCS6* range, so they never time out)
 //============================================================================
 
 #include <algorithm>
@@ -411,6 +413,53 @@ static std::vector<uint8_t> build_test_bios() {
     mov_dx_imm(rom, pc, 0x026C); in_al_dx(rom, pc);                               // master reset strobe
     mov_dx_imm(rom, pc, 0x027E); in_al_dx(rom, pc);                               // status immediately after reset
     mov_dx_imm(rom, pc, 0x0378); out_dx_al(rom, pc);                              // report status byte
+
+    // Test 19: second hard disk. Results go to port 0x0354; port 0x0352 has the bench mount a 20 MB image as drive 1.
+    auto hdc_reg = [&](uint16_t port, uint8_t v) {
+        mov_dx_imm(rom, pc, port); mov_ax_imm(rom, pc, v); out_dx_al(rom, pc);
+    };
+    auto hdc_report = [&](uint16_t port) {
+        mov_dx_imm(rom, pc, port); in_al_dx(rom, pc);
+        mov_dx_imm(rom, pc, 0x0354); out_dx_al(rom, pc);
+    };
+    auto hdc_wait = [&](uint8_t mask, bool set) { // Gives up after 65536 reads
+        mov_dx_imm(rom, pc, 0x027E);
+        mov_cx_imm(rom, pc, 0);
+        size_t poll = pc;
+        in_al_dx(rom, pc);
+        emit8(rom, pc, 0xA8); emit8(rom, pc, mask);  // test al, mask
+        emit8(rom, pc, set ? 0xE1 : 0xE0); emit8(rom, pc, static_cast<uint8_t>(poll - (pc + 1))); // loope/loopne
+    };
+    auto hdc_cmd = [&](uint8_t sdh, uint16_t cyl, uint8_t sec, uint8_t cmd) {
+        hdc_reg(0x0274, 1); hdc_reg(0x0276, sec);
+        hdc_reg(0x0278, cyl & 0xFF); hdc_reg(0x027A, cyl >> 8);
+        hdc_reg(0x027C, sdh); hdc_reg(0x027E, cmd);
+    };
+    hdc_cmd(0x28, 0, 1, 0x10); hdc_report(0x027E);     // Restore, no drive 1
+    hdc_reg(0x0352, 1);                                // Mount drive 1
+    hdc_cmd(0x28, 0, 1, 0x10); hdc_report(0x027E);     // Restore
+    hdc_cmd(0x29, 400, 2, 0x20);                       // Read cylinder 400, head 1, sector 2
+    hdc_wait(0x08, true);
+    hdc_report(0x0270);
+    mov_cx_imm(rom, pc, 511);
+    mov_dx_imm(rom, pc, 0x0270);
+    emit8(rom, pc, 0xEC); emit8(rom, pc, 0xE2); emit8(rom, pc, 0xFD); // in al, dx; loop
+    hdc_cmd(0x21, 400, 2, 0x20); hdc_report(0x027E); hdc_report(0x0272); // Drive 0 has no cylinder 400
+    hdc_cmd(0x38, 0, 1, 0x10); hdc_report(0x027E);     // Drive 3 does not exist
+    hdc_cmd(0x28, 5, 3, 0x30);                         // Write cylinder 5, head 0, sector 3
+    hdc_wait(0x08, true);
+    mov_cx_imm(rom, pc, 512);
+    mov_dx_imm(rom, pc, 0x0270);
+    mov_ax_imm(rom, pc, 0x00C3);
+    emit8(rom, pc, 0xEE); emit8(rom, pc, 0xE2); emit8(rom, pc, 0xFD); // out dx, al; loop
+    hdc_wait(0x88, false);                             // Neither BUSY nor DRQ
+    hdc_report(0x027E);
+
+    // Test 20: bus observation ports
+    mov_dx_imm(rom, pc, 0x0351); mov_ax_imm(rom, pc, 0x125A); out_dx_al(rom, pc);
+    mov_dx_imm(rom, pc, 0x0350); emit8(rom, pc, 0xEF); // out dx, ax
+    mov_dx_imm(rom, pc, 0x027C); in_al_dx(rom, pc);
+    mov_dx_imm(rom, pc, 0x026C); in_al_dx(rom, pc);
 
     // Test 7: Dual-8259A Cascaded Keyboard Interrupt via 80186 PCB INT1
     // Install IVT[0x48] = 0xFE00:0x1E00 at 0x0000:0x0120
@@ -923,14 +972,21 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> kbd_codes; // Everything the ISR read after the first 'A'
     size_t   kbd_next       = 0;
     int      kbd_next_cyc   = 0;
-    int      sd_serving     = 0; // bitmask 1=fd0, 4=hd2
+    int      sd_serving     = 0; // bitmask 1=fd0, 4=hd2, 8=hd3
+    bool     sd_writing     = false, sd_sample = false;
+    std::vector<uint32_t> hd2_log;           // Drive 1 transfers: LBA, bit 31 = write
+    std::vector<uint8_t>  hd2_sts;
+    int      hd2_wr_bytes   = 0, hd2_wr_bad = 0, hd1_writes = 0;
+    int      hd2_mount      = 0;
+    bool     obs_odd = false, obs_word = false;
+    int      obs_rd = -1, obs_dma = 0;
     int      sd_byte_idx    = 0;
 
     const int MAX_CYCLES = 50000000;
     for (int cyc = 0; cyc < MAX_CYCLES; cyc++) {
         tick();
 
-        // Virtual SD card handler for Floppy A (drive 0) and HDC (drive 2)
+        // Virtual SD card handler for Floppy A (drive 0) and HDC (drives 2 and 3)
         if (!sd_serving && (dut->sd_rd & 0x1)) {
             sd_serving  = 0x1;
             sd_byte_idx = 0;
@@ -939,10 +995,31 @@ int main(int argc, char** argv) {
             sd_serving  = 0x4;
             sd_byte_idx = 0;
             dut->sd_ack = 0x4;
+        } else if (!sd_serving && ((dut->sd_rd | dut->sd_wr) & 0x8)) {
+            sd_serving  = 0x8;
+            sd_byte_idx = 0;
+            sd_writing  = (dut->sd_wr & 0x8) != 0;
+            sd_sample   = false;
+            hd2_log.push_back(dut->sd_lba3 | (sd_writing ? 0x80000000U : 0));
+            dut->sd_ack = 0x8;
+        } else if (sd_serving == 0x8 && sd_writing) {
+            if (sd_byte_idx == 512) {
+                dut->sd_ack = 0;
+                sd_serving  = 0;
+            } else if (!sd_sample) {
+                dut->sd_buff_addr = sd_byte_idx;
+                sd_sample = true;
+            } else {
+                hd2_wr_bytes++;
+                if (dut->sd_buff_din3 != 0xC3) hd2_wr_bad++;
+                sd_byte_idx++;
+                sd_sample = false;
+            }
         } else if (sd_serving) {
             if (sd_byte_idx < 512) {
                 dut->sd_buff_addr = sd_byte_idx;
-                dut->sd_buff_dout = (sd_serving == 0x1) ? fd_sec0[sd_byte_idx] : hd_sec0[sd_byte_idx];
+                dut->sd_buff_dout = (sd_serving == 0x1) ? fd_sec0[sd_byte_idx]
+                                  : (sd_serving == 0x8) ? 0xD5 : hd_sec0[sd_byte_idx];
                 dut->sd_buff_wr   = 1;
                 sd_byte_idx++;
             } else {
@@ -1014,6 +1091,18 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (dut->sd_wr & 0x4) hd1_writes++;
+        dut->img_mounted = 0;
+        if (hd2_mount) {
+            hd2_mount        = 0;
+            dut->img_size    = 21411840ULL;
+            dut->img_mounted = 0x8;
+        }
+        if (dut->dbg_io_rd) {
+            if ((dut->dbg_bus_addr & 0xFFFF) == 0x027C) obs_rd = dut->dbg_bus_data;
+            if ((dut->dbg_bus_addr & 0xFFFF) == 0x0080) obs_dma++;
+        }
+
         // Observe debug I/O writes from test BIOS
         if (dut->dbg_io_wr) {
             uint16_t port = dut->dbg_bus_addr & 0xFFFF;
@@ -1058,6 +1147,14 @@ int main(int argc, char** argv) {
                 val_mouse_hdr = data;
             } else if (port == 0x0362) {
                 val_mouse_dxy = data;
+            } else if (port == 0x0350) {
+                obs_word = dut->dbg_io_word && data == 0x125A;
+            } else if (port == 0x0351) {
+                obs_odd = !dut->dbg_io_word && data == 0x005A;
+            } else if (port == 0x0352) {
+                hd2_mount = 1;
+            } else if (port == 0x0354) {
+                hd2_sts.push_back(data & 0xFF);
             } else if (port == 0x0356) {
                 lpr_reads.push_back(data);
             } else if (port == 0x035C) {
@@ -1174,6 +1271,24 @@ int main(int argc, char** argv) {
         check(motor_names[i], steps >= motor_steps[i] - 1 && steps <= motor_steps[i] + 1, steps, motor_steps[i]);
     }
 
+    const uint8_t hd2_exp[7] = {0x11, 0x50, 0xD5, 0x51, 0x10, 0x11, 0x50};
+    static const char* const hd2_names[7] = {"No second hard disk: not ready", "Second hard disk ready",
+                                             "Second hard disk read data", "Drive 0 keeps its own geometry",
+                                             "Drive 0 error: ID not found", "Drive 3 is never ready",
+                                             "Second hard disk write status"};
+    for (size_t i = 0; i < 7; i++) {
+        int got = (hd2_sts.size() == 7) ? hd2_sts[i] : -1;
+        check(hd2_names[i], got == hd2_exp[i], got, hd2_exp[i]);
+    }
+    const std::vector<uint32_t> hd2_lbas = {(400 * 4 + 1) * 17 + 1, 0x80000000U | (5 * 4 * 17 + 2)};
+    check("Second hard disk sectors accessed", hd2_log == hd2_lbas, static_cast<int>(hd2_log.size()), 2);
+    check("Second hard disk bytes written", hd2_wr_bytes == 512 && hd2_wr_bad == 0 && hd1_writes == 0,
+          hd2_wr_bytes - hd2_wr_bad, 512);
+    check("Bus log: odd byte port", obs_odd, obs_odd, 1);
+    check("Bus log: 16-bit write", obs_word, obs_word, 1);
+    check("Bus log: read data", obs_rd == 0x28, obs_rd, 0x28);
+    check("Bus log: DMA port cycles", obs_dma == 512, obs_dma, 512);
+
     // Printer port reads: Port C, Port B, interrupt count, then Port C, Port B, Port C around a polled byte.
     // The very first byte is the strobe from Test 2 selecting Mode 0, 0xFF the one from selecting it again.
     const std::vector<uint16_t> lpr_exp = {0x81, 0x38, 5, 0x01, 0xB8, 0x81};
@@ -1272,7 +1387,7 @@ int main(int argc, char** argv) {
 
     delete dut;
     if (fails == 0) {
-        printf("\nALL 70 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 83 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);
