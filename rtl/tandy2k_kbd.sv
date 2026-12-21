@@ -5,6 +5,10 @@
 //  Matches MAME tandy2k.cpp tandy2kb_hle_device:
 //    - Translates MiSTer ps2_key[10:0] ({strobe, press, ext, scancode[7:0]})
 //      into Tandy 2000 8-bit make/break scancodes (bit 7 = 1 for break)
+//  Per Technical Reference 7.6 (Key Code Chart), beyond a 1:1 key translation:
+//    - CAPS and NUM LOCK are alternate action: one press sends make, the next sends break
+//    - PC Pause/Break sends BREAK (54h), make and break together as PS/2 gives no release
+//    - PC \ | ` ~ keys send the keypad 7 4 2 8 codes that carry those symbols
 //    - Enabled by enable_w[0] (KBEN)
 //    - Latches scancode into kbdin and raises kbd_irq -> PIC1 IR0 (KBDINT10)
 //    - Cleared when CPU reads PPI Port B (0x0052) with pb_sel == KBDINEN (01)
@@ -24,10 +28,20 @@ module tandy2k_kbd (
     output logic        kbd_irq         // -> PIC1 IR0 (KBDINT10)
 );
 
-    // 16-entry scancode FIFO
-    logic [7:0] fifo [0:15];
-    logic [3:0] wr_ptr, rd_ptr;
-    logic [4:0] count;
+    // 32-entry scancode FIFO
+    logic [7:0] fifo [0:31];
+    logic [4:0] wr_ptr, rd_ptr;
+    logic [5:0] count;
+
+    // Scancodes of one key event waiting to enter the FIFO (up to 3, seq[0] first)
+    logic [7:0] seq [0:2];
+    logic [1:0] seq_n;
+
+    // Key state
+    logic       caps_held, num_held;    // Key physically down (to ignore typematic repeats)
+    logic       caps_on, num_on;        // Alternate action state (1 = make sent last)
+    logic       lshift, rshift;
+    logic [7:0] bsl_code, grv_code;     // Code sent for a held \ or ` key (0 = not held)
 
     logic       prev_strobe;
     logic       irq_r;
@@ -54,6 +68,7 @@ module tandy2k_kbd (
                 8'h4A: ps2_to_tandy2k = 8'h35; // Keypad /
                 8'h14: ps2_to_tandy2k = 8'h1D; // Right Ctrl
                 8'h11: ps2_to_tandy2k = 8'h38; // Right Alt
+                8'h7C: ps2_to_tandy2k = 8'h37; // Print Screen
                 default: ps2_to_tandy2k = 8'h00;
             endcase
         end else begin
@@ -148,47 +163,125 @@ module tandy2k_kbd (
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
-            wr_ptr      <= 4'd0;
-            rd_ptr      <= 4'd0;
-            count       <= 5'd0;
+            wr_ptr      <= 5'd0;
+            rd_ptr      <= 5'd0;
+            count       <= 6'd0;
+            seq_n       <= 2'd0;
+            seq[0]      <= 8'h00;
+            seq[1]      <= 8'h00;
+            seq[2]      <= 8'h00;
+            caps_held   <= 1'b0;
+            num_held    <= 1'b0;
+            caps_on     <= 1'b0;
+            num_on      <= 1'b0;
+            lshift      <= 1'b0;
+            rshift      <= 1'b0;
+            bsl_code    <= 8'h00;
+            grv_code    <= 8'h00;
             prev_strobe <= 1'b0;
             irq_r       <= 1'b0;
             kbdin_r     <= 8'h00;
         end else begin
-            logic push_en;
-            logic pop_en;
-            logic [7:0] base_code;
-            logic [7:0] out_code;
+            logic key_ev, accept, push_en, pop_en;
+            logic press, shift, is_sym;
+            logic [8:0] key;
+            logic [7:0] code;
 
             prev_strobe <= ps2_key[10];
-            base_code    = ps2_to_tandy2k(ps2_key[8], ps2_key[7:0]);
-            out_code     = ps2_key[9] ? base_code : (base_code | 8'h80);
+            key_ev = (ps2_key[10] != prev_strobe);
+            press  = ps2_key[9];
+            key    = ps2_key[8:0];
+            shift  = lshift | rshift;
+            accept = kben && (seq_n == 2'd0) && (count <= 6'd28); // Room for a 3-code event
 
-            push_en = kben && (ps2_key[10] != prev_strobe) && (base_code != 8'h00) && (count < 5'd16);
-            pop_en  = (!irq_r) && (count != 5'd0);
+            push_en = (seq_n != 2'd0);
+            pop_en  = (!irq_r) && (count != 6'd0) && !kbint_clr;
+
+            if (push_en) begin
+                seq[0] <= seq[1];
+                seq[1] <= seq[2];
+                seq_n  <= seq_n - 2'd1;
+            end
+
+            if (key_ev) begin
+                is_sym = 1'b0;
+                code   = ps2_to_tandy2k(key[8], key[7:0]);
+
+                case (key)
+                    9'h012: lshift <= press;
+                    9'h059: rshift <= press;
+                    9'h058: begin // Caps Lock: alternate action
+                        caps_held <= press;
+                        if (!press || caps_held)
+                            code = 8'h00;
+                        else if (accept)
+                            caps_on <= !caps_on;
+                    end
+                    9'h077: begin // Num Lock: alternate action
+                        num_held <= press;
+                        if (!press || num_held)
+                            code = 8'h00;
+                        else if (accept)
+                            num_on <= !num_on;
+                    end
+                    9'h05D: begin // \ |
+                        is_sym   = 1'b1;
+                        code     = (bsl_code != 8'h00) ? bsl_code : (shift ? 8'h4B : 8'h47);
+                        bsl_code <= press ? code : 8'h00;
+                    end
+                    9'h00E: begin // ` ~
+                        is_sym   = 1'b1;
+                        code     = (grv_code != 8'h00) ? grv_code : (shift ? 8'h48 : 8'h50);
+                        grv_code <= press ? code : 8'h00;
+                    end
+                    default: ;
+                endcase
+
+                if (accept) begin
+                    if ((key == 9'h177) || (key == 9'h17E)) begin
+                        // Pause / Ctrl+Pause -> BREAK
+                        if (press) begin
+                            seq[0] <= 8'h54;
+                            seq[1] <= 8'hD4;
+                            seq_n  <= 2'd2;
+                        end
+                    end else if (is_sym && press && (num_on != shift)) begin
+                        // Keypad would give a digit: flip Num Lock around the key to get the symbol
+                        seq[0] <= {num_on, 7'h45};
+                        seq[1] <= code;
+                        seq[2] <= {!num_on, 7'h45};
+                        seq_n  <= 2'd3;
+                    end else if (code != 8'h00) begin
+                        seq[0] <= ((key == 9'h058) ? caps_on : (key == 9'h077) ? num_on : !press)
+                                ? (code | 8'h80) : code;
+                        seq_n  <= 2'd1;
+                    end
+                end
+            end
 
             if (!kben) begin
-                wr_ptr <= 4'd0;
-                rd_ptr <= 4'd0;
-                count  <= 5'd0;
+                wr_ptr <= 5'd0;
+                rd_ptr <= 5'd0;
+                count  <= 6'd0;
+                seq_n  <= 2'd0;
                 irq_r  <= 1'b0;
             end else begin
                 if (kbint_clr) begin
                     irq_r <= 1'b0;
                 end else if (pop_en) begin
                     kbdin_r <= fifo[rd_ptr];
-                    rd_ptr  <= rd_ptr + 4'd1;
+                    rd_ptr  <= rd_ptr + 5'd1;
                     irq_r   <= 1'b1;
                 end
 
                 if (push_en) begin
-                    fifo[wr_ptr] <= out_code;
-                    wr_ptr       <= wr_ptr + 4'd1;
+                    fifo[wr_ptr] <= seq[0];
+                    wr_ptr       <= wr_ptr + 5'd1;
                 end
 
-                case ({push_en, pop_en && !kbint_clr})
-                    2'b10:   count <= count + 5'd1;
-                    2'b01:   count <= count - 5'd1;
+                case ({push_en, pop_en})
+                    2'b10:   count <= count + 6'd1;
+                    2'b01:   count <= count - 6'd1;
                     default: ;
                 endcase
             end

@@ -13,12 +13,14 @@
 //    9. 80186 Timer 0/1 counting gated by TMRIN level (port 0x0000 bits 6/7)
 //   10. Hi-Res graphics on/off bit (0x01A0 D4) blanks planes to palette entry 08h
 //   11. IRGB color 8 (intensity only) is black, as on the CM-1 monitor
+//   12. Keyboard: CAPS/NUM LOCK alternate action, BREAK, and \ | ` ~ from the PC keys
 //============================================================================
 
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 #include <vector>
 
 #include "Vtandy2k_top.h"
@@ -629,6 +631,27 @@ int main(int argc, char** argv) {
     bool     hires_off_leak = false; // Any other visible color seen with graphics off
     bool     kbd_injected   = false;
     bool     mouse_injected = false;
+    // Keyboard event script, injected during the video tests after checkpoint 0x000B
+    struct KeyEv { bool press; uint16_t key; }; // key = {ext, PS/2 set-2 code}
+    const std::vector<KeyEv> kbd_script = {
+        {false, 0x01C},                                                 // A up
+        {true, 0x058}, {true, 0x058}, {false, 0x058},                   // Caps tapped, with a typematic repeat
+        {true, 0x058}, {false, 0x058},                                  // Caps tapped again
+        {true, 0x077}, {false, 0x077},                                  // Num Lock on
+        {true, 0x05D}, {false, 0x05D},                                  // \ with Num Lock on
+        {true, 0x012}, {true, 0x05D}, {false, 0x012}, {false, 0x05D},   // | with Shift released first
+        {true, 0x077}, {false, 0x077},                                  // Num Lock off
+        {true, 0x00E}, {false, 0x00E},                                  // `
+        {true, 0x059}, {true, 0x00E}, {false, 0x00E}, {false, 0x059},   // ~ with Num Lock off
+        {true, 0x177},                                                  // Pause (PS/2 sends no release)
+    };
+    const std::vector<uint8_t> exp_locks = {0x9E, 0x3A, 0xBA, 0x45};
+    const std::vector<uint8_t> exp_syms  = {0xC5, 0x47, 0x45, 0xC7, 0x2A, 0x4B, 0xAA, 0xCB, 0xC5,
+                                            0x50, 0xD0, 0x36, 0x45, 0x48, 0xC5, 0xC8, 0xB6};
+    const std::vector<uint8_t> exp_break = {0x54, 0xD4};
+    std::vector<uint8_t> kbd_codes; // Everything the ISR read after the first 'A'
+    size_t   kbd_next       = 0;
+    int      kbd_next_cyc   = 0;
     int      sd_serving     = 0; // bitmask 1=fd0, 4=hd2
     int      sd_byte_idx    = 0;
 
@@ -656,6 +679,12 @@ int main(int argc, char** argv) {
                 dut->sd_ack     = 0;
                 sd_serving      = 0;
             }
+        }
+
+        if (last_cp >= 0x000B && kbd_next < kbd_script.size() && cyc >= kbd_next_cyc) {
+            const KeyEv& ev = kbd_script[kbd_next++];
+            dut->ps2_key = ((dut->ps2_key ^ (1 << 10)) & (1 << 10)) | (ev.press ? (1 << 9) : 0) | ev.key;
+            kbd_next_cyc = cyc + 8000;
         }
 
         // Observe AC-coupled speaker PCM toggle
@@ -708,7 +737,10 @@ int main(int argc, char** argv) {
                     default: break;
                 }
             } else if (port == 0x03F4) {
-                val_kbd_isr = data;
+                if (last_cp < 0x000B)
+                    val_kbd_isr = data;
+                else
+                    kbd_codes.push_back(data & 0xFF);
                 printf("[cyc %6d] Keyboard ISR received scancode 0x%02X\n", cyc, data & 0xFF);
             } else if (port == 0x03F6) {
                 val_fdc_last = data;
@@ -777,9 +809,31 @@ int main(int argc, char** argv) {
     check("Hi-Res graphics off -> palette 08h",  hires_off_red && !hires_off_leak, hires_off_red && !hires_off_leak, 1);
     check("IRGB color 8 is black",               color8_seen && !color8_lit, color8_seen && !color8_lit, 1);
 
+
+    std::vector<uint8_t> kbd_exp = exp_locks;
+    kbd_exp.insert(kbd_exp.end(), exp_syms.begin(), exp_syms.end());
+    kbd_exp.insert(kbd_exp.end(), exp_break.begin(), exp_break.end());
+    auto kbd_section = [&](size_t at, size_t n) { // Codes at..at+n-1 match the expected list
+        for (size_t i = at; i < at + n; i++)
+            if (i >= kbd_codes.size() || kbd_codes[i] != kbd_exp[i]) return false;
+        return true;
+    };
+    const bool ok_locks = kbd_section(0, exp_locks.size());
+    const bool ok_syms  = kbd_section(exp_locks.size(), exp_syms.size());
+    const bool ok_break = kbd_section(exp_locks.size() + exp_syms.size(), exp_break.size()) &&
+                          kbd_codes.size() == kbd_exp.size();
+    check("Keyboard CAPS/NUM LOCK latch",        ok_locks, ok_locks, 1);
+    check("Keyboard \\ | ` ~ keys",              ok_syms,  ok_syms,  1);
+    check("Keyboard BREAK make + break",         ok_break, ok_break, 1);
+    if (!ok_locks || !ok_syms || !ok_break) {
+        printf("    codes:");
+        for (uint8_t c : kbd_codes) printf(" %02X", c);
+        printf("\n");
+    }
+
     delete dut;
     if (fails == 0) {
-        printf("\nALL 26 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 29 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);

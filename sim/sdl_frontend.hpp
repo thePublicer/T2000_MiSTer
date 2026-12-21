@@ -55,6 +55,10 @@ inline uint16_t sdl_to_ps2_set2(SDL_Scancode sc) {
         case SDL_SCANCODE_MINUS:        return 0x04E;
         case SDL_SCANCODE_EQUALS:       return 0x055;
         case SDL_SCANCODE_BACKSPACE:    return 0x066;
+        case SDL_SCANCODE_BACKSLASH:    return 0x05D;
+        case SDL_SCANCODE_GRAVE:        return 0x00E;
+        case SDL_SCANCODE_PAUSE:        return 0x177;
+        case SDL_SCANCODE_PRINTSCREEN:  return 0x17C;
 
         // Function & control keys (F1-F12 passed natively to Tandy 2000)
         case SDL_SCANCODE_ESCAPE:       return 0x076;

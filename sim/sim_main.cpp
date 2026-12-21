@@ -580,6 +580,10 @@ bool lookup_ps2_token(const std::string &raw, bool &ext, uint8_t &sc, bool &need
             case '.': sc = 0x49; return true;
             case '/': sc = 0x4A; return true;
             case ' ': sc = 0x29; return true;
+            case '\\': sc = 0x5D; return true;
+            case '|': sc = 0x5D; needs_shift = true; return true;
+            case '`': sc = 0x0E; return true;
+            case '~': sc = 0x0E; needs_shift = true; return true;
             default: return false;
         }
     }
@@ -594,6 +598,9 @@ bool lookup_ps2_token(const std::string &raw, bool &ext, uint8_t &sc, bool &need
     if (low == "slash")      { sc = 0x4A; return true; }
     if (low == "semi")       { sc = 0x4C; return true; }
     if (low == "colon")      { sc = 0x4C; needs_shift = true; return true; }
+    if (low == "caps")       { sc = 0x58; return true; }
+    if (low == "numlock")    { sc = 0x77; return true; }
+    if (low == "break")      { ext = true; sc = 0x77; return true; }
     if (low == "up")         { ext = true; sc = 0x75; return true; }
     if (low == "down")       { ext = true; sc = 0x72; return true; }
     if (low == "left")       { ext = true; sc = 0x6B; return true; }
