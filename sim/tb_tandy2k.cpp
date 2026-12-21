@@ -10,6 +10,7 @@
 //    6. Hi-Res 3-plane VRAM + IRGB palette -> active white VGA pixels
 //    7. Clock/Mouse adapter RTC read ('R' header)
 //    8. Tandy 2000HD WD1010 HDC sector read via MiSTer sd_* virtual disk
+//    9. 80186 Timer 0/1 counting gated by TMRIN level (port 0x0000 bits 6/7)
 //============================================================================
 
 #include <cstdint>
@@ -170,6 +171,37 @@ static std::vector<uint8_t> build_test_bios() {
     mov_ax_imm(rom, pc, 0x002D); // KBEN | SPKRGATE | SPKRDATA | FDCRESET*
     out_imm_al(rom, pc, 0x00);
     report_checkpoint(rom, pc, 0x0004);
+
+    // Test 3b: 80186 Timer 0/1 TMRIN level gate (EXT=0, RTG=0: high = count, low = hold)
+    // Port 0x0000 bit 6 = TMRIN0, bit 7 = TMRIN1 (both low after Test 3). For each timer, report
+    // three counts to 0x03E6: held low from start, after a high pulse, and after a further low delay.
+    for (int t = 0; t < 2; t++) {
+        const uint16_t base = 0xFF50 + t * 8; // CNT=+0, MAXA=+2, CON=+6
+        auto delay = [&]() {
+            mov_cx_imm(rom, pc, 200);
+            emit8(rom, pc, 0xE2); emit8(rom, pc, 0xFE); // loop $
+        };
+        auto report_count = [&]() {
+            mov_dx_imm(rom, pc, base);
+            emit8(rom, pc, 0xED); // in ax, dx
+            mov_dx_imm(rom, pc, 0x03E6);
+            out_dx_ax(rom, pc);
+        };
+        mov_dx_imm(rom, pc, base + 0); mov_ax_imm(rom, pc, 0x0000); out_dx_ax(rom, pc);
+        mov_dx_imm(rom, pc, base + 2); mov_ax_imm(rom, pc, 0xFFFF); out_dx_ax(rom, pc);
+        mov_dx_imm(rom, pc, base + 6); mov_ax_imm(rom, pc, 0xC001); out_dx_ax(rom, pc); // EN|INH|CONT, no INT
+        delay();
+        report_count(); // Expect 0
+        mov_ax_imm(rom, pc, 0x002D | (0x40 << t)); // This timer's TMRIN high, the other stays low
+        out_imm_al(rom, pc, 0x00);
+        delay();
+        mov_ax_imm(rom, pc, 0x002D); // TMRIN low again
+        out_imm_al(rom, pc, 0x00);
+        report_count(); // Expect > 0
+        delay();
+        report_count(); // Expect unchanged
+        mov_dx_imm(rom, pc, base + 6); mov_ax_imm(rom, pc, 0x4000); out_dx_ax(rom, pc); // Stop timer
+    }
 
     // Test 4: Hi-Res Video status (0x0180 R = 0x02), Palette[7]=0x0F, 3 planes @ 0xE000:0x0000
     mov_dx_imm(rom, pc, 0x0180);
@@ -561,6 +593,8 @@ int main(int argc, char** argv) {
     uint16_t val_fdc_word   = 0;
     uint16_t val_fdc_last   = 0;
     uint16_t val_crt_cur    = 0;
+    uint16_t val_tmr[6]     = {}; // Timer 0 then Timer 1: {held low, after high, held low again}
+    int      tmr_reports    = 0;
     bool     spkr_hi        = false;
     bool     spkr_lo        = false;
     bool     vga_white_pix  = false;
@@ -651,6 +685,9 @@ int main(int argc, char** argv) {
                 val_mouse_hdr = data;
             } else if (port == 0x03E2) {
                 val_mouse_dxy = data;
+            } else if (port == 0x03E6) {
+                if (tmr_reports < 6) val_tmr[tmr_reports] = data;
+                tmr_reports++;
             } else if (port == 0x03E4 && !mouse_injected) {
                 // Inject PS/2 mouse motion: dx=+10, ps2_dy=-5 (Tandy dy=+5), buttons=0
                 dut->ps2_mouse = (1U << 24) | (0xFBU << 16) | (0x0AU << 8) | (1U << 5);
@@ -674,6 +711,14 @@ int main(int argc, char** argv) {
     check("System RAM R/W (0xA55A)",            val_ram == 0xA55A,      val_ram,      0xA55A);
     check("8255A PPI PCB rev (0x03)",           val_ppi_rev == 0x0003,  val_ppi_rev,  0x0003);
     check("8253 PIT speaker PCM toggle",        spkr_hi && spkr_lo,     spkr_hi && spkr_lo, 1);
+    for (int t = 0; t < 2; t++) {
+        const uint16_t* v = &val_tmr[t * 3];
+        const bool reported = (tmr_reports == 6);
+        check(t ? "80186 Timer 1 held while TMRIN1 low" : "80186 Timer 0 held while TMRIN0 low",
+              reported && v[0] == 0, v[0], 0);
+        check(t ? "80186 Timer 1 counts, then holds" : "80186 Timer 0 counts, then holds",
+              reported && v[1] > v[0] && v[2] == v[1], v[2], v[1]);
+    }
     check("Hi-Res board status (0x02)",         val_hires_st == 0x0002, val_hires_st, 0x0002);
     check("Hi-Res 3-plane white VGA pixel",     vga_white_pix,          vga_white_pix, 1);
     check("Clock/Mouse idle status (0x70)",     val_cm_idle == 0x0070,  val_cm_idle,  0x0070);
@@ -693,7 +738,7 @@ int main(int argc, char** argv) {
 
     delete dut;
     if (fails == 0) {
-        printf("\nALL 20 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 24 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);
