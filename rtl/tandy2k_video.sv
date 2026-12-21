@@ -341,8 +341,38 @@ module tandy2k_video (
     assign hires_lookahead_baddr = ({line_cnt[8:0], 6'd0} + {2'b00, line_cnt[8:0], 4'd0}) + {8'd0, lookahead_col};
     assign hires_vid_waddr       = hires_lookahead_baddr[14:1];
 
+    // Standard CRT9021 display modes (datasheet Tables 2-4, Figures 2-3). d is the character generator
+    // byte for this scan line. Returns 10 dots, first dot in bit 9; 8-dot characters drop the last two.
+    function automatic logic [9:0] crt9021_dots(input logic [7:0] d, input logic [1:0] ms,
+                                                input logic [3:0] sl);
+        logic       left, right;
+        logic [9:0] dots;
+        case (ms) // {MS1, MS0}
+            2'b00: begin // Wide graphics: 2 x 4 blocks, D7-D4 on the left and D3-D0 on the right
+                if (sl <= 4'd2)      {left, right} = {d[7], d[3]};
+                else if (sl <= 4'd5) {left, right} = {d[6], d[2]};
+                else if (sl <= 4'd8) {left, right} = {d[5], d[1]};
+                else                 {left, right} = {d[4], d[0]};
+                dots = {{4{left}}, {6{right}}};
+            end
+            2'b10: begin // Thin graphics: line segments
+                dots = 10'd0;
+                if ((sl == 4'd0  && d[4]) || (sl == 4'd11 && d[5])) dots = '1; // Top, bottom
+                if (sl == 4'd5 && d[2]) dots[9:5] = '1;                        // Middle, left half
+                if (sl == 4'd5 && d[3]) dots[5:0] = '1;                        // Middle, right half
+                if (d[7]) dots[9] = 1'b1;                                      // Left edge
+                if ((sl <= 4'd5) ? d[0] : d[1]) dots[5] = 1'b1;                // Center, upper / lower
+                if (d[6]) dots[1:0] = '1;                                      // Right edge: backfill dots
+            end
+            default: dots = {d, {2{d[7]}}}; // Characters: backfill repeats the first dot
+        endcase
+        return dots;
+    endfunction
+
+    wire [9:0] cell_dots = crt9021_dots(char_vid_q, cur_cell[12:11], row_sl[3:0]);
+
     // Shift registers loaded at dot_cnt == 0
-    logic [7:0]  text_shift;
+    logic [9:0]  text_shift;
     logic [7:0]  attr_latch;
     logic        cursor_latch;
     logic [7:0]  hires_sh0, hires_sh1, hires_sh2;
@@ -398,7 +428,7 @@ module tandy2k_video (
             dma_tbl_addr   <= 14'd0;
             dma_ptr_lo     <= 8'h00;
 
-            text_shift     <= 8'h00;
+            text_shift     <= 10'h000;
             attr_latch     <= 8'h00;
             cursor_latch   <= 1'b0;
             hires_sh0      <= 8'h00;
@@ -501,15 +531,15 @@ module tandy2k_video (
 
                 // Load shift registers at dot 0 of each visible character cell
                 if (dot_cnt == 4'd0) begin
-                    text_shift   <= char_vid_q;
+                    text_shift   <= cell_dots;
                     attr_latch   <= cur_cell[15:8];
                     cursor_latch <= cursor_match;
 
                     hires_sh0    <= hires_byte_addr[0] ? hires_vid_q0[15:8] : hires_vid_q0[7:0];
                     hires_sh1    <= hires_byte_addr[0] ? hires_vid_q1[15:8] : hires_vid_q1[7:0];
                     hires_sh2    <= hires_byte_addr[0] ? hires_vid_q2[15:8] : hires_vid_q2[7:0];
-                end else if (dot_cnt < 4'd8) begin
-                    text_shift <= {text_shift[6:0], 1'b0};
+                end else begin
+                    text_shift <= {text_shift[8:0], 1'b0};
                     hires_sh0  <= {hires_sh0[6:0], 1'b0};
                     hires_sh1  <= {hires_sh1[6:0], 1'b0};
                     hires_sh2  <= {hires_sh2[6:0], 1'b0};
@@ -551,16 +581,11 @@ module tandy2k_video (
                     logic [23:0] rgb;
 
                     if (dot_cnt == 4'd0) begin
-                        dot_bit  = char_vid_q[7];
+                        dot_bit  = cell_dots[9];
                         attr_cur = cur_cell[15:8];
                         curs_cur = cursor_match;
-                    end else if (dot_cnt < 4'd8) begin
-                        dot_bit  = text_shift[6];
-                        attr_cur = attr_latch;
-                        curs_cur = cursor_latch;
                     end else begin
-                        // Dots 8-9 in 10-dot mode are background
-                        dot_bit  = 1'b0;
+                        dot_bit  = text_shift[8];
                         attr_cur = attr_latch;
                         curs_cur = cursor_latch;
                     end

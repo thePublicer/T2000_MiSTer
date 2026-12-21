@@ -19,6 +19,7 @@
 //       a pulse, so the 8259A must report its default IR7 (vector 0x77) and set no ISR bit
 //
 //   15. Boot ROM 02.00.00 display-page table: 896 KB entry added only when 896 KB is selected
+//   16. CRT9021 wide and thin graphics modes and backfill dots, with 8 and 10 dots per character
 //
 //  The ROM reports through debug ports 0x0358-0x037E (unused PCS6* range, so they never time out)
 //============================================================================
@@ -99,6 +100,18 @@ static void fdc_recv(std::vector<uint8_t>& b, size_t& p) {
 
 // Build 8 KB synthetic BIOS ROM (mapped at 0xFC000-0xFDFFF and mirrored at 0xFE000-0xFFFFF)
 // CS=0xFE00 at offset 0x0000 -> physical 0xFE000; reset vector at 0x1FF0 -> physical 0xFFFF0.
+// Row 0 for the CRT9021 graphics test: each data bit alone as wide then thin graphics, then a reversed
+// wide block, a blanked thin line, and a normal character whose first dot is lit
+static std::vector<uint16_t> shape_cells() {
+    std::vector<uint16_t> cells;
+    for (uint16_t attr : {0x0300, 0x1300})
+        for (uint16_t bit = 0; bit < 8; bit++) cells.push_back(attr | (2 + bit));
+    cells.push_back(0x8309);
+    cells.push_back(0x1706);
+    cells.push_back(0x0B09);
+    return cells;
+}
+
 static std::vector<uint8_t> build_test_bios() {
     std::vector<uint8_t> rom(8192, 0x90); // NOP fill
 
@@ -608,7 +621,30 @@ static std::vector<uint8_t> build_test_bios() {
     emit8(rom, pc, 0x41);                           // inc cx
     emit8(rom, pc, 0x83); emit8(rom, pc, 0xF9); emit8(rom, pc, 32); // cmp cx, 32
     emit8(rom, pc, 0x72); emit8(rom, pc, static_cast<uint8_t>(style_loop - (pc + 1))); // jb style_loop
-    report_checkpoint(rom, pc, 0x0011); // ALL DONE!
+    report_checkpoint(rom, pc, 0x0011);
+
+    // Test 16: CRT9021 graphics modes. Chars 0x02-0x09 hold 0x01, 0x02 ... 0x80 on every scan line.
+    mov_dx_imm(rom, pc, 0x0130); mov_ax_imm(rom, pc, 0x0005); out_dx_al(rom, pc); // Cursor out of row 0
+    mov_ax_imm(rom, pc, 0xF800); mov_es_ax(rom, pc);
+    emit8(rom, pc, 0xBF); emit16(rom, pc, 0x0040);  // mov di, 0x0040 (char 0x02)
+    for (int bit = 0; bit < 8; bit++) {
+        mov_cx_imm(rom, pc, 16);
+        mov_ax_imm(rom, pc, static_cast<uint16_t>(1 << bit));
+        emit8(rom, pc, 0xF3); emit8(rom, pc, 0xAB); // rep stosw
+    }
+    mov_ax_imm(rom, pc, 0x1EC0); mov_es_ax(rom, pc);
+    emit8(rom, pc, 0x31); emit8(rom, pc, 0xFF);     // xor di, di
+    for (uint16_t cell : shape_cells()) {
+        mov_ax_imm(rom, pc, cell);
+        emit8(rom, pc, 0xAB);                       // stosw
+    }
+    wait_vretrace(false); wait_vretrace(true);
+    report_checkpoint(rom, pc, 0x0012);             // One frame with 8 dots per character
+    wait_vretrace(false); wait_vretrace(true);
+    mov_dx_imm(rom, pc, 0x0101); mov_ax_imm(rom, pc, 0x0083); out_dx_al(rom, pc); // CLKCNT = 0
+    report_checkpoint(rom, pc, 0x0013);             // One frame with 10 dots per character
+    wait_vretrace(false); wait_vretrace(true);
+    report_checkpoint(rom, pc, 0x0014); // ALL DONE!
     hlt(rom, pc);
     hlt(rom, pc);
 
@@ -735,6 +771,10 @@ int main(int argc, char** argv) {
     std::vector<std::vector<uint16_t>> attr_frames;
     std::vector<uint16_t> attr_cells(ATTR_CELLS, 0);
     int      pix_x = 0, pix_y = 0;
+    // Test 16: lit dots of each cell and scan line, first dot in bit 9, for 8 and 10 dots per character
+    constexpr int SHAPE_CELLS = 19;
+    static uint16_t shape_lit[2][SHAPE_CELLS][16] = {};
+    int      shape_x = 0, shape_y = 0, shape_cp = -1;
     struct TimeoutProbe { int start, end; uint16_t data, irqs; };
     std::vector<TimeoutProbe> tmo;
     std::vector<uint16_t> rom_words;
@@ -837,6 +877,19 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (last_cp != shape_cp) { shape_cp = last_cp; shape_x = shape_y = 0; }
+        if (dut->ce_pix && (last_cp == 0x0012 || last_cp == 0x0013)) {
+            const int wide = (last_cp == 0x0013), dots = wide ? 10 : 8;
+            if (dut->vga_de) {
+                if (shape_y < 16 && shape_x < SHAPE_CELLS * dots && dut->vga_r)
+                    shape_lit[wide][shape_x / dots][shape_y] |= 0x200 >> (shape_x % dots);
+                shape_x++;
+            } else if (shape_x) {
+                shape_x = 0;
+                shape_y++;
+            }
+        }
+
         // Observe debug I/O writes from test BIOS
         if (dut->dbg_io_wr) {
             uint16_t port = dut->dbg_bus_addr & 0xFFFF;
@@ -902,7 +955,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (last_cp == 0x0011) {
+        if (last_cp == 0x0014) {
             break;
         }
     }
@@ -914,7 +967,7 @@ int main(int argc, char** argv) {
     };
 
     printf("\n=== Tandy 2000 Full-System Simulation Results ===\n");
-    check("BIOS boot & final checkpoint",       last_cp == 0x0011,      last_cp,      0x0011);
+    check("BIOS boot & final checkpoint",       last_cp == 0x0014,      last_cp,      0x0014);
     check("System RAM R/W (0xA55A)",            val_ram == 0xA55A,      val_ram,      0xA55A);
     check("8255A PPI PCB rev (0x03)",           val_ppi_rev == 0x0003,  val_ppi_rev,  0x0003);
     check("8253 PIT speaker PCM toggle",        spkr_hi && spkr_lo,     spkr_hi && spkr_lo, 1);
@@ -1000,6 +1053,39 @@ int main(int argc, char** argv) {
     attr_check("CRT9021 cursor: blinking block",      6,  2, 0xEFEF, 0x1010, 4);
     attr_check("CRT9021 cursor: steady block",        6,  3, 0xEFEF, 0xFFFF, 2);
 
+    // Datasheet Tables 2 and 3 as {first line, last line, first dot, last dot}; dots 8-9 are backfill
+    static const int shapes[2][8][4] = {
+        {{9, 15, 4, 9}, {6, 8, 4, 9}, {3, 5, 4, 9}, {0, 2, 4, 9},   // Wide D0-D3
+         {9, 15, 0, 3}, {6, 8, 0, 3}, {3, 5, 0, 3}, {0, 2, 0, 3}},  // Wide D4-D7
+        {{0, 5, 4, 4}, {6, 15, 4, 4}, {5, 5, 0, 4}, {5, 5, 4, 9},   // Thin D0-D3
+         {0, 0, 0, 9}, {11, 11, 0, 9}, {0, 15, 8, 9}, {0, 15, 0, 0}}}; // Thin D4-D7
+    auto shape_bad = [&](int wide, int cell, const int* box, bool reverse) { // Wrong scan lines in a cell
+        const uint16_t all = wide ? 0x3FF : 0x3FC;
+        int bad = 0;
+        for (int y = 0; y < 16; y++) {
+            uint16_t want = 0;
+            for (int x = 0; box && x < 10; x++)
+                if (y >= box[0] && y <= box[1] && x >= box[2] && x <= box[3]) want |= 0x200 >> x;
+            if (reverse) want = ~want;
+            if (shape_lit[wide][cell][y] != (want & all)) bad++;
+        }
+        return bad;
+    };
+    for (int wide = 0; wide < 2; wide++) {
+        int bad_wide = 0, bad_thin = 0, bad_char = 0;
+        for (int bit = 0; bit < 8; bit++) {
+            bad_wide += shape_bad(wide, bit, shapes[0][bit], false);
+            bad_thin += shape_bad(wide, 8 + bit, shapes[1][bit], false);
+        }
+        const int bad_attr = shape_bad(wide, 16, shapes[0][7], true) + shape_bad(wide, 17, nullptr, false);
+        for (int y = 0; y < 16; y++)
+            if (shape_lit[wide][18][y] != (wide ? 0x203 : 0x200)) bad_char++;
+        check(wide ? "CRT9021 wide graphics, 10 dots" : "CRT9021 wide graphics, 8 dots", !bad_wide, bad_wide, 0);
+        check(wide ? "CRT9021 thin graphics, 10 dots" : "CRT9021 thin graphics, 8 dots", !bad_thin, bad_thin, 0);
+        check(wide ? "CRT9021 graphics attributes, 10 dots" : "CRT9021 graphics attributes, 8 dots", !bad_attr, bad_attr, 0);
+        check(wide ? "CRT9021 character backfill, 10 dots" : "CRT9021 character, 8 dots", !bad_char, bad_char, 0);
+    }
+
     std::vector<uint8_t> kbd_exp = exp_locks;
     kbd_exp.insert(kbd_exp.end(), exp_syms.begin(), exp_syms.end());
     kbd_exp.insert(kbd_exp.end(), exp_break.begin(), exp_break.end());
@@ -1023,7 +1109,7 @@ int main(int argc, char** argv) {
 
     delete dut;
     if (fails == 0) {
-        printf("\nALL 48 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 56 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);
