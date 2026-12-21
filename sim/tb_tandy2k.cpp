@@ -24,8 +24,9 @@
 //   18. Printer port: 8255A Mode 1 handshake by interrupt and by polling, and a Mode 0 software strobe
 //   19. Second hard disk (SDH drive 1): not ready, then its own image, geometry, reads and writes
 //   20. Bus observation ports: odd byte ports, read data, and DMA I/O cycles
+//   21. Printer output file: appending after used sectors, idle save, full sectors, paper out, new file
 //
-//  The ROM reports through debug ports 0x0350-0x037E (unused PCS6* range, so they never time out)
+//  The ROM reports through debug ports 0x034C-0x037E (unused PCS6* range, so they never time out)
 //============================================================================
 
 #include <algorithm>
@@ -645,6 +646,52 @@ static std::vector<uint8_t> build_test_bios() {
     mov_ax_imm(rom, pc, 0x0051); out_imm_al(rom, pc, 0x50);   // 'Q'
     mov_ax_imm(rom, pc, 0x0001); out_imm_al(rom, pc, 0x54);   // Software strobe
     wait_printer();
+
+    // Test 21: printer output file. Port 0x034C mounts bench file n (3 sectors), port 0x034E reports Port B
+    auto lpr_file = [&](uint8_t n) {
+        mov_dx_imm(rom, pc, 0x034C); mov_ax_imm(rom, pc, n); out_dx_al(rom, pc);
+    };
+    auto lpr_status = [&]() {
+        in_al_imm(rom, pc, 0x52);
+        mov_dx_imm(rom, pc, 0x034E); out_dx_al(rom, pc);
+    };
+    auto lpr_print = [&](uint8_t c, uint16_t count) { // Polls BUSY after every byte but the last
+        mov_cx_imm(rom, pc, count);
+        size_t next = pc;
+        in_al_imm(rom, pc, 0x52);
+        emit8(rom, pc, 0xA8); emit8(rom, pc, 0x80);
+        emit8(rom, pc, 0x75); emit8(rom, pc, static_cast<uint8_t>(next - (pc + 1)));
+        emit8(rom, pc, 0xB0); emit8(rom, pc, c);
+        out_imm_al(rom, pc, 0x50);
+        emit8(rom, pc, 0xE2); emit8(rom, pc, static_cast<uint8_t>(next - (pc + 1)));
+    };
+    auto lpr_pause = [&]() { // Longer than the shortened idle time
+        mov_cx_imm(rom, pc, 3000);
+        emit8(rom, pc, 0xE2); emit8(rom, pc, 0xFE);
+    };
+    mov_ax_imm(rom, pc, 0x00AA); out_imm_al(rom, pc, 0x56); // Mode 1 output
+    mov_ax_imm(rom, pc, 0x0001); out_imm_al(rom, pc, 0x54);
+    lpr_file(1);                                       // First sector in use
+    lpr_status();                                      // Busy while the file is searched
+    lpr_print('A', 3);
+    lpr_pause();                                       // Idle save
+    lpr_print('B', 509);                               // Fills the second sector
+    lpr_print('C', 512);                               // Fills the third and last sector
+    lpr_pause(); lpr_pause();
+    lpr_status();                                      // Paper out
+    mov_ax_imm(rom, pc, 'D'); out_imm_al(rom, pc, 0x50); // Waits for a new file
+    lpr_pause();
+    lpr_file(2);                                       // Empty file
+    lpr_print('E', 1);
+    lpr_pause(); lpr_pause();
+    lpr_status();                                      // Ready again
+    lpr_file(3);                                       // Read-only file
+    lpr_pause();
+    lpr_status();                                      // Paper out
+    lpr_file(0);                                       // Eject
+    lpr_pause();
+    lpr_status();                                      // Ready, no file
+
     mov_ax_imm(rom, pc, 0x0002); out_imm_al(rom, pc, 0x54);   // Back to the keyboard
     mov_ax_imm(rom, pc, 0x00FE); out_imm_al(rom, pc, 0x72);
 
@@ -974,10 +1021,18 @@ int main(int argc, char** argv) {
     int      kbd_next_cyc   = 0;
     int      sd_serving     = 0; // bitmask 1=fd0, 4=hd2, 8=hd3
     bool     sd_writing     = false, sd_sample = false;
+    size_t   sd_base        = 0;
     std::vector<uint32_t> hd2_log;           // Drive 1 transfers: LBA, bit 31 = write
     std::vector<uint8_t>  hd2_sts;
     int      hd2_wr_bytes   = 0, hd2_wr_bad = 0, hd1_writes = 0;
     int      hd2_mount      = 0;
+    // Printer output files, 3 sectors each: [0] = file 1, [1] = file 2, [2] = file 3 (read-only)
+    std::vector<uint8_t> lpr_files[3];
+    for (auto& f : lpr_files) f.assign(1536, 0);
+    lpr_files[0][5] = 'x';
+    int      lpr_mounted = 0, lpr_mount = -1;
+    std::vector<int>     lpr_writes;         // File * 16 + sector
+    std::vector<uint8_t> lpr_sts;
     bool     obs_odd = false, obs_word = false;
     int      obs_rd = -1, obs_dma = 0;
     int      sd_byte_idx    = 0;
@@ -1015,11 +1070,32 @@ int main(int argc, char** argv) {
                 sd_byte_idx++;
                 sd_sample = false;
             }
+        } else if (!sd_serving && lpr_mounted && ((dut->sd_rd | dut->sd_wr) & 0x10)) {
+            sd_serving  = 0x10;
+            sd_byte_idx = 0;
+            sd_writing  = (dut->sd_wr & 0x10) != 0;
+            sd_sample   = false;
+            sd_base     = dut->sd_lba4 * 512;
+            if (sd_writing) lpr_writes.push_back(lpr_mounted * 16 + static_cast<int>(dut->sd_lba4));
+            dut->sd_ack = 0x10;
+        } else if (sd_serving == 0x10 && sd_writing) {
+            if (sd_byte_idx == 512) {
+                dut->sd_ack = 0;
+                sd_serving  = 0;
+            } else if (!sd_sample) {
+                dut->sd_buff_addr = sd_byte_idx;
+                sd_sample = true;
+            } else {
+                if (sd_base + sd_byte_idx < 1536) lpr_files[lpr_mounted - 1][sd_base + sd_byte_idx] = dut->sd_buff_din4;
+                sd_byte_idx++;
+                sd_sample = false;
+            }
         } else if (sd_serving) {
             if (sd_byte_idx < 512) {
                 dut->sd_buff_addr = sd_byte_idx;
                 dut->sd_buff_dout = (sd_serving == 0x1) ? fd_sec0[sd_byte_idx]
-                                  : (sd_serving == 0x8) ? 0xD5 : hd_sec0[sd_byte_idx];
+                                  : (sd_serving == 0x8) ? 0xD5
+                                  : (sd_serving == 0x10) ? lpr_files[lpr_mounted - 1][(sd_base + sd_byte_idx) % 1536] : hd_sec0[sd_byte_idx];
                 dut->sd_buff_wr   = 1;
                 sd_byte_idx++;
             } else {
@@ -1098,6 +1174,13 @@ int main(int argc, char** argv) {
             dut->img_size    = 21411840ULL;
             dut->img_mounted = 0x8;
         }
+        if (lpr_mount >= 0) {
+            lpr_mounted       = lpr_mount;
+            lpr_mount         = -1;
+            dut->img_size     = lpr_mounted ? 1536 : 0;
+            dut->img_readonly = (lpr_mounted == 3);
+            dut->img_mounted  = 0x10;
+        }
         if (dut->dbg_io_rd) {
             if ((dut->dbg_bus_addr & 0xFFFF) == 0x027C) obs_rd = dut->dbg_bus_data;
             if ((dut->dbg_bus_addr & 0xFFFF) == 0x0080) obs_dma++;
@@ -1147,6 +1230,10 @@ int main(int argc, char** argv) {
                 val_mouse_hdr = data;
             } else if (port == 0x0362) {
                 val_mouse_dxy = data;
+            } else if (port == 0x034C) {
+                lpr_mount = data & 0xFF;
+            } else if (port == 0x034E) {
+                lpr_sts.push_back(data & 0xFF);
             } else if (port == 0x0350) {
                 obs_word = dut->dbg_io_word && data == 0x125A;
             } else if (port == 0x0351) {
@@ -1300,6 +1387,7 @@ int main(int argc, char** argv) {
         if (i != 2) got &= 0xFF;
         check(lpr_names[i], lpr_reads.size() == 6 && got == lpr_exp[i], got, lpr_exp[i]);
     }
+    if (printed.size() > 8) printed.resize(8); // Test 21 prints more
     const std::vector<uint8_t> print_exp = {0xFF, 'H', 'i', '!', '\n', 'P', 0xFF, 'Q'};
     check("Printed bytes (count)", printed == print_exp, static_cast<int>(printed.size()), static_cast<int>(print_exp.size()));
     if (printed != print_exp) {
@@ -1307,6 +1395,32 @@ int main(int argc, char** argv) {
         for (uint8_t c : printed) printf(" %02X", c);
         printf("\n");
     }
+
+    // Printer output file
+    const uint8_t lpr_sts_exp[5] = {0xB8, 0xE8, 0x38, 0xE8, 0x38};
+    static const char* const lpr_sts_names[5] = {"Printer busy while file is searched", "Printer file full: paper out",
+                                                 "Printer ready with a new file", "Printer file read-only: paper out",
+                                                 "Printer ready without a file"};
+    for (size_t i = 0; i < 5; i++) {
+        int got = (lpr_sts.size() == 5) ? lpr_sts[i] : -1;
+        check(lpr_sts_names[i], got == lpr_sts_exp[i], got, lpr_sts_exp[i]);
+    }
+    std::string file1(1536, '\0'), file2(1536, '\0');
+    file1[5] = 'x';
+    file1.replace(512, 3, 3, 'A'); file1.replace(515, 509, 509, 'B'); file1.replace(1024, 512, 512, 'C');
+    file2[0] = 'D'; file2[1] = 'E';
+    bool file1_ok = std::string(lpr_files[0].begin(), lpr_files[0].end()) == file1;
+    bool file2_ok = std::string(lpr_files[1].begin(), lpr_files[1].end()) == file2;
+    check("Printer file 1 contents",            file1_ok, file1_ok, 1);
+    check("Printer file 2 contents",            file2_ok, file2_ok, 1);
+    if (!file2_ok) {
+        printf("    file 2 starts:");
+        for (int i = 0; i < 8; i++) printf(" %02X", lpr_files[1][i]);
+        printf("\n");
+    }
+    // Idle save of sector 1, sectors 1 and 2 when full, then the new file
+    const std::vector<int> lpr_writes_exp = {0x11, 0x11, 0x12, 0x20};
+    check("Printer file sector writes", lpr_writes == lpr_writes_exp, static_cast<int>(lpr_writes.size()), 4);
 
     // Every frame of a cell must show 'on' or 'off', and 'off' must appear exactly n_off times
     auto attr_check = [&](const char* name, int cell, int style, uint16_t on, uint16_t off, int n_off) {
@@ -1387,7 +1501,7 @@ int main(int argc, char** argv) {
 
     delete dut;
     if (fails == 0) {
-        printf("\nALL 83 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 91 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);

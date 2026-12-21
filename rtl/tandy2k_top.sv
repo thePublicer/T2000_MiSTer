@@ -30,7 +30,8 @@ module tandy2k_top #(
     parameter bit USE_EXT_RAM     = 1'b0,
     parameter int SIM_RAM_KB      = 128,        // Internal BRAM size when USE_EXT_RAM=0
     parameter int CLK_HZ          = 56000000,
-    parameter int FDC_MOTOR_TICK_CLKS = 1792000 // 32 ms floppy motor timing step (shortened by the tests)
+    parameter int FDC_MOTOR_TICK_CLKS = 1792000, // 32 ms floppy motor timing step (shortened by the tests)
+    parameter int LPR_FLUSH_CLKS  = 112000000   // 2 s until a part-filled printer sector is written (same)
 ) (
     input  logic        clk_sys,                // 56.000 MHz
     input  logic        reset,
@@ -74,23 +75,25 @@ module tandy2k_top #(
     input  logic        uart_ri,        // Port 0x0000 R bit 0: RI*  (0 = ringing)
     input  logic        uart_dcd,       // Port 0x0000 R bit 1: DCD* (0 = carrier present)
 
-    // Virtual Drives (MiSTer hps_io VDNUM=4, BLKSZ=2: 0=A:, 1=B:, 2=HD C:, 3=HD D:)
-    input  logic [3:0]  img_mounted,
+    // Virtual Drives (MiSTer hps_io VDNUM=5, BLKSZ=2: 0=A:, 1=B:, 2=HD C:, 3=HD D:, 4=printer output)
+    input  logic [4:0]  img_mounted,
     input  logic        img_readonly,
     input  logic [63:0] img_size,
     output logic [31:0] sd_lba0,
     output logic [31:0] sd_lba1,
     output logic [31:0] sd_lba2,
     output logic [31:0] sd_lba3,
-    output logic [3:0]  sd_rd,
-    output logic [3:0]  sd_wr,
-    input  logic [3:0]  sd_ack,
+    output logic [31:0] sd_lba4,
+    output logic [4:0]  sd_rd,
+    output logic [4:0]  sd_wr,
+    input  logic [4:0]  sd_ack,
     input  logic [8:0]  sd_buff_addr,
     input  logic [7:0]  sd_buff_dout,
     output logic [7:0]  sd_buff_din0,
     output logic [7:0]  sd_buff_din1,
     output logic [7:0]  sd_buff_din2,
     output logic [7:0]  sd_buff_din3,
+    output logic [7:0]  sd_buff_din4,
     input  logic        sd_buff_wr,
 
     // Video output
@@ -637,11 +640,11 @@ module tandy2k_top #(
     /* verilator lint_off UNUSEDSIGNAL */
     logic [7:0] ppi_pa_out, ppi_pb_out;
     /* verilator lint_on UNUSEDSIGNAL */
-    logic       lpr_ack_n, lpr_busy;
+    logic       lpr_ack_n, lpr_busy, lpr_pe;
 
     always_comb begin
         case (pb_sel)
-            2'd0:    ppi_pb_in = {lpr_busy, 3'b011, lpr_ack_n, 3'b000}; // LPINEN: BUSY, no paper-out, select, no fault, ACK*
+            2'd0:    ppi_pb_in = {lpr_busy, lpr_pe, 1'b1, !lpr_pe, lpr_ack_n, 3'b000}; // LPINEN: BUSY, paper out, select, FAULT*, ACK*
             2'd1:    ppi_pb_in = kbdin; // KBDINEN: keyboard scancode
             2'd2:    ppi_pb_in = 8'h03; // PORTINEN: PCB revision 0x03
             default: ppi_pb_in = 8'h00;
@@ -665,15 +668,29 @@ module tandy2k_top #(
     );
 
     // PC0 = 1 turns the bus buffer (U8) towards the printer; otherwise its data lines float high
-    tandy2k_printer printer (
+    tandy2k_printer #(
+        .FLUSH_CLKS (LPR_FLUSH_CLKS)
+    ) printer (
         .clk       (clk_sys),
         .reset     (cpu_reset),
         .pc7       (ppi_pc_out[7]),
         .data      (ppi_pc_out[0] ? ppi_pa_out : 8'hFF),
         .ack_n     (lpr_ack_n),
         .busy      (lpr_busy),
+        .paper_out (lpr_pe),
         .out_valid (lpr_valid),
-        .out_data  (lpr_data)
+        .out_data  (lpr_data),
+        .img_mounted  (img_mounted[4]),
+        .img_readonly (img_readonly),
+        .img_size     (img_size),
+        .sd_lba       (sd_lba4),
+        .sd_rd        (sd_rd[4]),
+        .sd_wr        (sd_wr[4]),
+        .sd_ack       (sd_ack[4]),
+        .sd_buff_addr (sd_buff_addr),
+        .sd_buff_dout (sd_buff_dout),
+        .sd_buff_din  (sd_buff_din4),
+        .sd_buff_wr   (sd_buff_wr)
     );
 
     // --- Intel 8272A Floppy Disk Controller (0x0030-0x0033, DMA 0x0080, TC 0x0004) ---

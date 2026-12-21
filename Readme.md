@@ -10,7 +10,7 @@ MiSTer FPGA core for the **1983 Tandy TRS-80 Model 2000 / 2000HD** personal comp
 | 80186 PCB | `rtl/i80186_pcb.sv` | Relocatable PCB (default `0xFF00`), 3 timers (2.0 MHz), 2-ch bus-master DMA, PIC with external dual-8259A cascade mode (`INT0`/`INT1`) |
 | Dual PIC | `rtl/i8259a.sv` | `PIC0` (`0x0060-0x0063` → `INT0`) and `PIC1` (`0x0070-0x0073` → `INT1`) |
 | Timer / Speaker | `rtl/i8253_pit.sv` | `0x0040-0x0047`: Ch0 1.0 MHz speaker, Ch1 2.0 MHz UART baud clock, Ch2 2.0 MHz refresh |
-| Parallel / KBD Mux | `rtl/i8255a_ppi.sv`, `rtl/tandy2k_printer.sv` | `0x0050-0x0057`: Centronics Port A with Mode 1 handshake (`PIC1 IR3`) to an always-ready virtual printer, muxed Port B (printer status / keyboard scancode / PCB rev `0x03`), Port C control |
+| Parallel / KBD Mux | `rtl/i8255a_ppi.sv`, `rtl/tandy2k_printer.sv` | `0x0050-0x0057`: Centronics Port A with Mode 1 handshake (`PIC1 IR3`) to a virtual printer that prints to a mounted file, muxed Port B (printer status / keyboard scancode / PCB rev `0x03`), Port C control |
 | Serial | `rtl/i8251a_uart.sv` | `0x0010-0x0013`: Intel 8251A USART (`rxrdy \|\| txrdy` → `PIC0 IR2`) |
 | Floppy Controller | `rtl/i8272_fdc.sv` | `0x0030-0x0033` (MSR/FIFO), `0x0080` (DMA), `0x0004` (`FLDTC`): Intel 8272A dual 720 KB QD floppy drives |
 | Hard Disk (2000HD) | `rtl/tandy2k_hdc.sv` | `0x026C` (reset), `0x0270-0x027F`: WD1010/WD1100-11 HDC (`PIC0 IR6`, DMA ch 3), two drives (`C:`, `D:`) |
@@ -77,12 +77,30 @@ fsutil file createnew hd20m.img 21411840
 3. For a second hard disk, mount another image as Hard Disk D: (`--hdd2` in the simulator) and format it with `HFORMAT D:`. With only one disk, MS-DOS waits out a timeout for the missing drive while booting (about 0.7 s on this core).
 4. On exit in the Verilator simulator (or on eject in the ImGui Drives window), any writes to a writable raw `.img`/`.hdv` file are automatically flushed back to disk.
 
+## Printing to a File
+
+MiSTer cannot make a mounted file longer, so create a file of zeros first, for example 1 MB, with a `.prn` or `.txt` name:
+
+```bash
+dd if=/dev/zero of=printer.txt bs=1024 count=1024
+```
+
+1. Copy it to the SD card and mount it in the OSD under `Mount Printer Output:` (or use `--printer-img printer.txt` in the simulator).
+2. Print from the Tandy 2000. A part-filled 512-byte block is saved after 2 seconds without printing, so wait a moment before you eject the file or switch off.
+3. Mounting a file that already holds output adds to it, starting at the next 512-byte block. When the file is full or read-only, MS-DOS reports `No paper`. Without a mounted file, the printer is ready and its output is dropped.
+
+The file holds exactly what software sent. MS-DOS ends lines with a carriage return only, so convert it for a modern text editor:
+
+```bash
+tr -d '\000' < printer.txt | tr '\r' '\n' > listing.txt
+```
+
 ## Simulation & Verification
 
 Requires `verilator` and `g++`. For the interactive SDL2 GUI simulator, install `libsdl2-dev` (and optionally `libpng-dev` and `pkg-config`):
 
 ```bash
-# Run the 83 automated full-system hardware regression tests
+# Run the 91 automated full-system hardware regression tests
 make -C sim test
 
 # Build the interactive SDL2 + Dear ImGui Verilator simulator
@@ -102,7 +120,7 @@ make -C sim sim
 ./sim/build/Vtandy2k_sim --headless --bios boot.rom --fdd0 dos211.img --frames 10 --screenshot out.png
 ```
 
-Notable CLI options: `--bios`, `--rom-lo`/`--rom-hi`, `--fdd0`, `--fdd1`, `--hdd`, `--hdd2`, `--fdd0-ro`, `--fdd1-ro`, `--hdd-ro`, `--hdd2-ro`, `--ram <128..896>`, `--no-hdc`, `--gui`/`--headless`, `--no-imgui`, `--no-audio`, `--scale <N>`, `--monitor <color|green|amber>`, `--scanlines`, `--cycles <N>`, `--frames <N>`, `--screenshot <out.png>`, `--wav <out.wav>`, `--printer <out.bin>`, `--log-io`, `--log-fdc`, `--log-hdc`, `--log-vpac`.
+Notable CLI options: `--bios`, `--rom-lo`/`--rom-hi`, `--fdd0`, `--fdd1`, `--hdd`, `--hdd2`, `--fdd0-ro`, `--fdd1-ro`, `--hdd-ro`, `--hdd2-ro`, `--ram <128..896>`, `--no-hdc`, `--gui`/`--headless`, `--no-imgui`, `--no-audio`, `--scale <N>`, `--monitor <color|green|amber>`, `--scanlines`, `--cycles <N>`, `--frames <N>`, `--screenshot <out.png>`, `--wav <out.wav>`, `--printer <out.bin>`, `--printer-img <file>`, `--log-io`, `--log-fdc`, `--log-hdc`, `--log-vpac`.
 
 ### GUI Hotkeys
 

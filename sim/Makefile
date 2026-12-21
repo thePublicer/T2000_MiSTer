@@ -172,6 +172,7 @@ $(TEST_BIN): $(RTL_FILES) tb_tandy2k.cpp
 		--Mdir $(OBJ_DIR) \
 		-GCPU_8MHZ_PACING=0 \
 		-GFDC_MOTOR_TICK_CLKS=2000 \
+		-GLPR_FLUSH_CLKS=20000 \
 		$(RTL_FILES) tb_tandy2k.cpp
 
 test: $(TEST_BIN)

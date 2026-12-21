@@ -28,6 +28,7 @@
 //    --keys <f:tok,...>        Inject timed PS/2 keystrokes (headless/scripted)
 //    --wav <out.wav>           Record stereo 16-bit PCM audio to WAV
 //    --printer <out.bin>       Save everything sent to the printer port
+//    --printer-img <file>      Mount a fixed-size printer output file, as on MiSTer
 //    --trace <out.vcd>         Write VCD waveform trace (if built with TRACE=1)
 //    --log-io / --log-fdc / --log-hdc / --log-vpac  Subsystem trace logs
 //============================================================================
@@ -751,6 +752,7 @@ void print_usage(const char *prog) {
         << "  --swap-fdd0 <f:path[:ro]> Swap Floppy A: image at frame f (optional :ro)\n"
         << "  --wav <out.wav>           Record stereo 16-bit PCM audio to WAV\n"
         << "  --printer <out.bin>       Save everything sent to the printer port\n"
+        << "  --printer-img <file>      Mount a fixed-size printer output file, as on MiSTer\n"
         << "  --trace <out.vcd>         Write VCD waveform trace (requires TRACE=1 build)\n"
         << "  --log-io                  Log all I/O accesses\n"
         << "  --log-fdc                 Log 8272A FDC I/O (0x0030-0x0033, 0x0080, 0x0004)\n"
@@ -796,7 +798,7 @@ int main(int argc, char **argv) {
 
     std::string screenshot_path;
     std::string wav_path;
-    std::string printer_path;
+    std::string printer_path, printer_img_path;
     std::string trace_path;
     std::vector<ScriptKeyEvent> script_keys;
     std::vector<ScriptMouseEvent> script_mouse;
@@ -904,6 +906,8 @@ int main(int argc, char **argv) {
             wav_path = need_val("--wav");
         } else if (arg == "--printer") {
             printer_path = need_val("--printer");
+        } else if (arg == "--printer-img") {
+            printer_img_path = need_val("--printer-img");
         } else if (arg == "--trace") {
             trace_path = need_val("--trace");
         } else if (arg == "--log-io") {
@@ -958,8 +962,8 @@ int main(int argc, char **argv) {
         std::cerr << "Warning: expected 8192-byte Tandy 2000 BIOS ROM, got " << bios_rom.size() << " bytes.\n";
     }
 
-    // Load virtual drives (0=Floppy A:, 1=Floppy B:, 2=HD C:, 3=HD D:)
-    VirtualDrive drives[4];
+    // Load virtual drives (0=Floppy A:, 1=Floppy B:, 2=HD C:, 3=HD D:, 4=printer output)
+    VirtualDrive drives[5];
     std::string toast_msg;
     for (int d = 0; d < 2; ++d) {
         if (!fdd_path[d].empty()) {
@@ -980,6 +984,15 @@ int main(int argc, char **argv) {
             }
             std::cout << "HD " << char('C' + h) << ": " << msg << "\n";
         }
+    }
+
+    if (!printer_img_path.empty()) {
+        std::string msg;
+        if (!drives[4].load(printer_img_path, false, msg)) {
+            std::cerr << "Error: " << msg << "\n";
+            return 1;
+        }
+        std::cout << "Printer: " << msg << "\n";
     }
 
     // Create DUT
@@ -1084,7 +1097,7 @@ int main(int argc, char **argv) {
         dut->ioctl_download = 0;
         for (int i = 0; i < 8; ++i) tick();
 
-        for (int d = 0; d < 4; ++d) {
+        for (int d = 0; d < 5; ++d) {
             if (drives[d].mounted) pulse_mount(d);
         }
         push_host_rtc();
@@ -1173,19 +1186,21 @@ int main(int argc, char **argv) {
         if (d == 0) return dut->sd_lba0;
         if (d == 1) return dut->sd_lba1;
         if (d == 2) return dut->sd_lba2;
-        return dut->sd_lba3;
+        if (d == 3) return dut->sd_lba3;
+        return dut->sd_lba4;
     };
 
     auto get_sd_din = [&](int d) -> uint8_t {
         if (d == 0) return dut->sd_buff_din0;
         if (d == 1) return dut->sd_buff_din1;
         if (d == 2) return dut->sd_buff_din2;
-        return dut->sd_buff_din3;
+        if (d == 3) return dut->sd_buff_din3;
+        return dut->sd_buff_din4;
     };
 
     auto service_sd = [&]() {
         if (sd_active_drv < 0) {
-            for (int d = 0; d < 4; ++d) {
+            for (int d = 0; d < 5; ++d) {
                 uint8_t mask = static_cast<uint8_t>(1U << d);
                 if (dut->sd_rd & mask) {
                     sd_active_drv = d;
@@ -1612,7 +1627,7 @@ int main(int argc, char **argv) {
     }
 
     // Flush dirty raw disk images on exit
-    for (int d = 0; d < 4; ++d) {
+    for (int d = 0; d < 5; ++d) {
         drives[d].flush_if_dirty();
     }
 

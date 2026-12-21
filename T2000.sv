@@ -47,6 +47,7 @@ localparam CONF_STR = {
 	"S1,IMGDSK,Mount Floppy B:;",
 	"S2,HDVIMG,Mount Hard Disk C:;",
 	"S3,HDVIMG,Mount Hard Disk D:;",
+	"S4,PRNTXT,Mount Printer Output:;",
 	"-;",
 	"P1,Hardware;",
 	"P1O[14:12],RAM Size,768 KB,128 KB,256 KB,384 KB,512 KB,640 KB,896 KB;",
@@ -78,24 +79,25 @@ wire   [7:0] ioctl_dout;
 wire         ioctl_wr;
 wire         ioctl_wait;
 
-wire   [3:0] img_mounted;
+wire   [4:0] img_mounted;
 wire         img_readonly;
 wire  [63:0] img_size;
-wire  [31:0] sd_lba[4];
-wire   [5:0] sd_blk_cnt[4];
+wire  [31:0] sd_lba[5];
+wire   [5:0] sd_blk_cnt[5];
 assign sd_blk_cnt[0] = 6'd0;
 assign sd_blk_cnt[1] = 6'd0;
 assign sd_blk_cnt[2] = 6'd0;
 assign sd_blk_cnt[3] = 6'd0;
-wire   [3:0] sd_rd;
-wire   [3:0] sd_wr;
-wire   [3:0] sd_ack;
+assign sd_blk_cnt[4] = 6'd0;
+wire   [4:0] sd_rd;
+wire   [4:0] sd_wr;
+wire   [4:0] sd_ack;
 wire   [8:0] sd_buff_addr;
 wire   [7:0] sd_buff_dout;
-wire   [7:0] sd_buff_din[4];
+wire   [7:0] sd_buff_din[5];
 wire         sd_buff_wr;
 
-hps_io #(.CONF_STR(CONF_STR), .VDNUM(4), .BLKSZ(2)) hps_io
+hps_io #(.CONF_STR(CONF_STR), .VDNUM(5), .BLKSZ(2)) hps_io
 (
 	.clk_sys(clk_sys),
 	.HPS_BUS(HPS_BUS),
@@ -253,6 +255,7 @@ tandy2k_top #(.USE_EXT_RAM(1'b1)) tandy2k
 	.sd_lba1          (sd_lba[1]),
 	.sd_lba2          (sd_lba[2]),
 	.sd_lba3          (sd_lba[3]),
+	.sd_lba4          (sd_lba[4]),
 	.sd_rd            (sd_rd),
 	.sd_wr            (sd_wr),
 	.sd_ack           (sd_ack),
@@ -262,6 +265,7 @@ tandy2k_top #(.USE_EXT_RAM(1'b1)) tandy2k
 	.sd_buff_din1     (sd_buff_din[1]),
 	.sd_buff_din2     (sd_buff_din[2]),
 	.sd_buff_din3     (sd_buff_din[3]),
+	.sd_buff_din4     (sd_buff_din[4]),
 	.sd_buff_wr       (sd_buff_wr),
 
 	.ce_pix           (ce_pix),
