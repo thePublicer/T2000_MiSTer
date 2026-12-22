@@ -15,7 +15,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 - [x] `rtl/tandy2k_kbd.sv`: PS/2 Set-2 → Tandy 2000 HLE scancode translator (`PIC1 IR0`).
 - [x] `rtl/tandy2k_clkmouse.sv`: SAB3019-compatible 4-register BCD RTC (Month/Date/Hours/Minutes with full rollover and masked readback, synced from MiSTer `RTC`) + 3-button PS/2 mouse adapter (`0x02FC-0x02FF`, `PIC1 IR2`).
 - [x] `rtl/tandy2k_ddram.sv`: Configurable 128 KB–896 KB system RAM in MiSTer DDR3.
-- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 200/200 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
+- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 204/204 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
 
 ## 2. MiSTer FPGA Build & Hardware Verification
 
@@ -56,7 +56,8 @@ Living checklist of completed baseline features and planned work across FPGA har
 - [x] 360 KB floppy format: DOS `FORMAT` only makes 720 KB disks; `PCMAKER B:` makes 40-track ones, stepping the 80-track drive twice per track. On a blank 360 KB (368,640 byte) `.img` it formats all 40 tracks without errors, and a file copied to the disk reads back identical from the image. `PCMAKER` writes no boot sector.
   - Use a 360 KB image with `PCMAKER`. On a 720 KB image it reports success, but only track 0 is written, because the other tracks do not line up with that image's layout.
 - [x] Booting from floppies made by `FORMAT /S` and `DISKCOPY` (720 KB raw `.img`), in MS-DOS 2.11.02. Files copied to and deleted from the boot disk are saved correctly, and a file written to the `FORMAT /S` disk was still there after a restart. `CHKDSK` finds no problems on the `DISKCOPY` disk.
-- [ ] `READ ID` on a 40-track disk returns the drive's cylinder (2 at the second track), where a real 80-track drive would read ID 1. DOS then steps once per track, which the core also accepts, so disks work.
+- [x] `READ ID` on a 40-track disk now returns the disk's track number (1 at cylinder 2) instead of the drive's cylinder. MS-DOS uses this after a disk change to tell 40-track disks from 80-track ones, and now steps the drive twice per track. A PC-format 360 KB disk was read and written correctly in B: from power-on and swapped into A: after boot.
+  - Mindset 360 KB disks have a hidden-sector count of 1 in the boot sector. Tandy's `IO.SYS` adds it to every sector number, so DOS reads the wrong sectors ("File allocation table bad") and writing can damage files. This comes from the disk and the DOS driver, not the core. The disk above was a scratch copy with that byte set to 0.
 
 ## 5. Peripherals & System Accuracy
 

@@ -779,8 +779,10 @@ module i8272_fdc #(
                         5'h0A: begin
                             logic       on_t40_key;
                             logic [7:0] eff_c;
-                            eff_c      = (fs2k_en && !pcn[us][0] && (pcn[us] >= 8'd2)) ? {1'b0, pcn[us][7:1]} : pcn[us];
-                            on_t40_key = t40_key && (pcn[us] == 8'd40);
+                            // The 80-track drive steps twice per track of a 40-track disk. DOS reads the ID at
+                            // cylinder 2 to tell the disks apart: 2 = 80 tracks, 1 = 40 tracks
+                            eff_c      = ((c_cnt == 8'd40) && !pcn[us][0]) ? {1'b0, pcn[us][7:1]} : pcn[us];
+                            on_t40_key = t40_key && (eff_c == 8'd40);
                             if (!drv_ok || (!on_t40_key && (eff_c >= c_cnt)) || ({1'b0, hd} >= h_cnt)) begin
                                 res_bytes[0] <= {2'b01, 2'b00, !drv_ok, hd, us};
                                 res_bytes[1] <= drv_ok ? 8'h05 : 8'h00; // ND | MA

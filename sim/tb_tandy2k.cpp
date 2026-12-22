@@ -1035,7 +1035,7 @@ struct FlopCase {
     std::vector<uint8_t> ids;                       // FORMAT: sector numbers in physical order. Empty = WRITE
     uint8_t id_c, id_h;
     uint16_t bytes;                                 // WRITE: length, ended by terminal count
-    std::vector<uint8_t> want;                      // ST0, ST1, ST2
+    std::vector<uint8_t> want;                      // ST0, ST1, ST2 (READ ID: also C, H, R, N)
     std::vector<int> lbas;                          // Sectors that must be written, in order
     uint8_t disk = 0;                               // Disk to mount first (port 0x0352), 0 = keep
 };
@@ -1047,6 +1047,7 @@ static const std::vector<FlopCase>& flop_cases() {
          {0x01, 0x00, 0x00}, {90, 91, 92, 93, 94, 95, 96, 97, 98}},
         {"Floppy format past the last track", 80, {0x4D, 0x01, 0x02, 0x09, 0x54, 0xF6}, {1, 2, 3, 4, 5, 6, 7, 8, 9}, 80, 0, 0,
          {0x01, 0x00, 0x00}, {}},
+        {"READ ID, 720 KB, cylinder 2",      2, {0x4A, 0x01}, {}, 0, 0, 0, {0x01, 0x00, 0x00, 0x02, 0x00, 0x01, 0x02}, {}},
         {"Floppy write, 1 sector",           0, {0x45, 0x01, 0x00, 0x00, 0x01, 0x02, 0x09, 0x1B, 0xFF}, {}, 0, 0, 512,
          {0x01, 0x00, 0x00}, {0}},
         {"Floppy write, both sides",         79, {0xC5, 0x01, 0x4F, 0x00, 0x08, 0x02, 0x09, 0x1B, 0xFF}, {}, 0, 0, 2048,
@@ -1061,6 +1062,9 @@ static const std::vector<FlopCase>& flop_cases() {
          {0x01, 0x00, 0x00}, {}},
         {"Floppy write, 360 KB disk",        78, {0xC5, 0x01, 0x27, 0x00, 0x08, 0x02, 0x09, 0x1B, 0xFF}, {}, 0, 0, 2048,
          {0x01, 0x00, 0x00}, {709, 710, 711, 712}},
+        {"READ ID, 360 KB, cylinder 2",      2, {0x4A, 0x01}, {}, 0, 0, 0, {0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x02}, {}},
+        {"READ ID, 360 KB, cylinder 78",     78, {0x4A, 0x01}, {}, 0, 0, 0, {0x01, 0x00, 0x00, 0x27, 0x00, 0x01, 0x02}, {}},
+        {"READ ID, 360 KB, cylinder 80",     80, {0x4A, 0x01}, {}, 0, 0, 0, {0x41, 0x05, 0x00}, {}},
     };
     return cases;
 }
@@ -2486,7 +2490,7 @@ int main(int argc, char** argv) {
             }
             check(c.name, good, g[0] << 8 | g[1], c.want[0] << 8 | c.want[1]);
             if (!good) {
-                printf("    ST2 %02X, sectors written:", g[2]);
+                printf("    ST2 %02X, C %02X, sectors written:", g[2], g[3]);
                 for (size_t w = from; w < first[i]; w++) printf(" %d", writes[w].first);
                 printf("\n");
             }
@@ -2641,7 +2645,7 @@ int main(int argc, char** argv) {
 
     delete dut;
     if (fails == 0) {
-        printf("\nALL 200 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 204 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);
