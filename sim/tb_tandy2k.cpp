@@ -30,6 +30,7 @@
 //       The CM-1 and VM-1 pictures for each setting of the graphics/text and VIDOUTS switches
 //   24. Mounted floppies, write protection and geometry survive a ROM download and a reset
 //       An empty floppy drive answers every command with Not Ready
+//   29. Mouse 40 Hz reports and button interrupts
 //   28. Hard disk geometry for each supported image size
 //   27. Floppy format and write: data, sector order, IDs that do not fit the disk, write protection
 //   26. WD1010 DMA and multi-sector reads and writes: data, registers, end of track, interrupts and BUSY
@@ -1248,6 +1249,50 @@ static std::vector<uint8_t> build_hd_geo_bios() {
         }
     }
     out8(0x026C, 0);
+    report_checkpoint(rom, pc, 1);
+    hlt(rom, pc);
+    size_t rv = 0x1FF0;
+    emit8(rom, rv, 0xEA); emit16(rom, rv, 0x0000); emit16(rom, rv, 0xFE00);
+    return rom;
+}
+
+// Test 29: mouse reports as MOUSE.SYS uses them, one interrupt per byte. First four of the 40 Hz reports: status,
+// 'A', interrupt request just after it (0), dx and dy, low bytes first. Then button interrupts: status and 'B'.
+// After each report, port 0x0352 has the bench move the mouse or change its buttons.
+static std::vector<uint8_t> build_mouse_bios() {
+    std::vector<uint8_t> rom(8192, 0xFF);
+    size_t pc = 0;
+    auto out8 = [&](uint16_t port, uint8_t v) { mov_dx_imm(rom, pc, port); mov_ax_imm(rom, pc, v); out_dx_al(rom, pc); };
+    auto report = [&](uint16_t port) {
+        mov_dx_imm(rom, pc, port); in_al_dx(rom, pc);
+        mov_dx_imm(rom, pc, 0x0354); out_dx_al(rom, pc);
+    };
+    auto wait_irq = [&]() {
+        const size_t poll = pc;
+        in_al_imm(rom, pc, 0x70);
+        emit8(rom, pc, 0xA8); emit8(rom, pc, 0x04); // test al, 0x04
+        emit8(rom, pc, 0x74); emit8(rom, pc, static_cast<uint8_t>(poll - (pc + 1))); // jz poll
+    };
+    cli(rom, pc);
+    out8(0x0070, 0x1B); out8(0x0072, 0x78); out8(0x0072, 0x01); out8(0x0072, 0xFF); // PIC1 level mode: IRR follows IRQ
+    out8(0x02FF, 0);
+    out8(0x02FC, 0x20); out8(0x02FE, 0xFF);         // 40 Hz reports on
+    for (int n = 0; n < 4; n++) {
+        wait_irq();
+        report(0x02FE); report(0x02FC);
+        in_al_imm(rom, pc, 0x70); emit8(rom, pc, 0x24); emit8(rom, pc, 0x04); // and al, 0x04
+        mov_dx_imm(rom, pc, 0x0354); out_dx_al(rom, pc);
+        for (int i = 0; i < 4; i++) { wait_irq(); report(0x02FC); }
+        out8(0x0352, n);
+    }
+    out8(0x02FF, 0);
+    out8(0x02FC, 0x08); out8(0x02FC, 0x00); out8(0x02FE, 0xFF); // Button interrupts only
+    for (int n = 0; n < 2; n++) {
+        out8(0x0352, 4 + n);
+        wait_irq();
+        report(0x02FE); report(0x02FC);
+    }
+    out8(0x02FF, 0);
     report_checkpoint(rom, pc, 1);
     hlt(rom, pc);
     size_t rv = 0x1FF0;
@@ -2474,6 +2519,57 @@ int main(int argc, char** argv) {
         seq("HDC write of 2 sectors stays busy",  20, {0x00, 0xD8, 0x00, 0xD8, 0x40, 0x50});
     }
 
+    // Test 29: mouse reports and button interrupts
+    {
+        std::vector<uint8_t> got;
+        std::vector<int> heads;                             // Clock of each 40 Hz report's status read
+        bool done = false;
+        auto move = [&](int dx, int dy, int buttons) {      // PS/2 packet: dy is positive upwards
+            const uint32_t strobe = ~dut->ps2_mouse & (1U << 24);
+            dut->ps2_mouse = strobe | (dy & 0xFF) << 16 | (dx & 0xFF) << 8 | (dy < 0) << 5 | (dx < 0) << 4 | buttons;
+            for (int i = 0; i < 4; i++) tick();
+        };
+        download(build_mouse_bios());
+        for (int cyc = 0; cyc < 20000000 && !done; cyc++) {
+            tick();
+            if (!dut->dbg_io_wr) continue;
+            const uint32_t port = dut->dbg_bus_addr & 0xFFFF;
+            if (port == 0x0354) {
+                if (got.size() < 28 && got.size() % 7 == 0) heads.push_back(cyc);
+                got.push_back(dut->dbg_bus_data & 0xFF);
+            }
+            if (port == 0x0352) {
+                switch (dut->dbg_bus_data & 0xFF) {
+                    case 0: move(200, -5, 0); move(100, 0, 1); break;
+                    case 1: move(-3, 10, 2); break;
+                    case 2: move(0, 0, 4); break;
+                    case 3: move(0, 0, 0); break;
+                    case 4: move(7, 7, 1); break;           // The movement must not interrupt
+                    case 5: move(0, 0, 0); break;
+                }
+            }
+            if (port == 0x0370) done = true;
+        }
+        const bool ok = done && got.size() == 32;
+        got.resize(32, 0xEE);
+        auto pkt = [&](const char* name, size_t at, std::vector<uint8_t> want) {
+            const bool good = ok && std::equal(want.begin(), want.end(), got.begin() + at);
+            check(name, good, got[at] << 8 | got[at + 1], want[0] << 8 | want[1]);
+            if (!good) {
+                for (size_t i = 0; i < want.size(); i++) printf("    %02X (%02X)", got[at + i], want[i]);
+                printf("\n");
+            }
+        };
+        pkt("Mouse report, no movement",        0,  {0x71, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00});
+        pkt("Mouse report, 300 right 5 down",   7,  {0x61, 0x41, 0x00, 0x2C, 0x01, 0x05, 0x00});
+        pkt("Mouse report, 3 left 10 up",       14, {0x51, 0x41, 0x00, 0xFD, 0xFF, 0xF6, 0xFF});
+        pkt("Mouse report, middle button",      21, {0x31, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00});
+        const int period = (heads.size() == 4) ? (heads[3] - heads[0]) / 3 : 0;
+        check("Mouse reports 40 times a second", std::abs(period - 1400000) < 2000, period, 1400000);
+        pkt("Mouse button interrupt, press",    28, {0x61, 0x42});
+        pkt("Mouse button interrupt, release",  30, {0x71, 0x42});
+    }
+
     // Test 28: hard disk geometry from the image size
     {
         std::vector<std::vector<uint8_t>>  errs(HD_GEO_COUNT);
@@ -2727,7 +2823,7 @@ int main(int argc, char** argv) {
 
     delete dut;
     if (fails == 0) {
-        printf("\nALL 211 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 218 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);

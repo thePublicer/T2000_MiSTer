@@ -15,7 +15,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 - [x] `rtl/tandy2k_kbd.sv`: PS/2 Set-2 → Tandy 2000 HLE scancode translator (`PIC1 IR0`).
 - [x] `rtl/tandy2k_clkmouse.sv`: SAB3019-compatible 4-register BCD RTC (Month/Date/Hours/Minutes with full rollover and masked readback, synced from MiSTer `RTC`) + 3-button PS/2 mouse adapter (`0x02FC-0x02FF`, `PIC1 IR2`).
 - [x] `rtl/tandy2k_ddram.sv`: Configurable 128 KB–896 KB system RAM in MiSTer DDR3.
-- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 211/211 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
+- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 218/218 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
 
 ## 2. MiSTer FPGA Build & Hardware Verification
 
@@ -62,7 +62,8 @@ Living checklist of completed baseline features and planned work across FPGA har
 
 ## 5. Peripherals & System Accuracy
 
-- [ ] `rtl/tandy2k_clkmouse.sv`: Test `CLOCKGET`, `CLOCKSET`, and `MOUSE.SYS` in MS-DOS 2.11 *(SAB3019 BCD minute/hour/date/month rollover, `MOUSE.EXE`, and Windows 1.01 `TANMOUSE.DRV` verified — see Sections 7–8)*.
+- [x] `CLOCKGET`, `CLOCKSET` and `MOUSE.SYS` (from `DOS211.IMD`) work in MS-DOS 2.11.02; no core changes were needed. A date and time saved with `CLOCKSET` came back with `CLOCKGET` after DOS had been set to another date. The board does not store the year or seconds: the year is kept in `YEAR.DAT` in the current directory, and without that file `CLOCKGET` uses 1984. A small `INT 33h` test program read the right position, movement counts, button states and click counts from `MOUSE.SYS`, which uses the 40 Hz reports.
+  - When a `CONFIG.SYS` driver is missing, DOS prints garbled text instead of "Bad or missing". This is a fault in Tandy's `IO.SYS` (the address of the message is 0 in the file), not in the core.
 - [ ] `rtl/tandy2k_kbd.sv`: Verify full Tandy 2000 special key mappings (`HOLD`, `PRINT`, `F1`–`F12`, numeric keypad, `Ctrl+Alt+Del`), typematic repeat, and keyboard LED handling.
 - [ ] `rtl/i8251a_uart.sv`: Add regression tests for 8251A TX/RX loopback with the 8253 Ch1 baud clock.
 - [x] `rtl/tandy2k_printer.sv`: Printed bytes go to a fixed-size file mounted in the OSD (`Mount Printer Output:`) or with `--printer-img`; a full or read-only file reads as paper out.
@@ -70,7 +71,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 
 ## 6. Verilator Simulator & Documentation (`sim/`, `Readme.md`)
 
-- [ ] Expand automated tests (`sim/tb_tandy2k.cpp` and headless runs) to cover formatted HD boot, Hi-Res frame rendering, button/40 Hz mouse IRQ packets (`'B'`, `'A'`), and UART loopback *(event-driven `'M'` packet, idle status `0x70`, and SAB3019 Set/Read RTC round-trip added — 20/20 passing)*.
+- [ ] Expand automated tests (`sim/tb_tandy2k.cpp` and headless runs) to cover formatted HD boot, Hi-Res frame rendering, and UART loopback *(mouse packets `'M'`, `'A'` and `'B'`, idle status `0x70`, and SAB3019 Set/Read RTC round-trip added)*.
 - [ ] Add Dear ImGui enhancements:
   - Drive activity indicators (`led_fdd0`, `led_fdd1`, `led_hd`).
   - In-app blank 10 MB / 20 MB HD image creation.
