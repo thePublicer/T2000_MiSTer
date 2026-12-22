@@ -182,14 +182,25 @@ $(KBD_BIN): ../rtl/tandy2k_kbd.sv tb_kbd.cpp
 	$(VERILATOR) --cc --exe --build -j 0 -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-BLKSEQ -Wno-SYNCASYNCNET -O3 \
 		-GCLK_HZ=5600000 -CFLAGS -O2 --Mdir $(KBD_DIR) --top-module tandy2k_kbd ../rtl/tandy2k_kbd.sv tb_kbd.cpp
 
-test: test-kbd $(TEST_BIN)
+UART_DIR := $(OBJ_DIR)/uart
+UART_BIN := $(UART_DIR)/Vi8251a_uart$(EXEEXT)
+
+$(UART_BIN): ../rtl/i8251a_uart.sv tb_uart.cpp
+	$(VERILATOR) --cc --exe --build -j 0 -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-SYNCASYNCNET -O3 \
+		-CFLAGS -O2 --Mdir $(UART_DIR) --top-module i8251a_uart ../rtl/i8251a_uart.sv tb_uart.cpp
+
+test: test-kbd test-uart $(TEST_BIN)
 	./$(TEST_BIN)
 
 # Keyboard alone, on a slower clock so that key repeat can be timed
 test-kbd: $(KBD_BIN)
 	./$(KBD_BIN)
 
+# Serial chip alone: every character format, errors and breaks
+test-uart: $(UART_BIN)
+	./$(UART_BIN)
+
 clean:
 	rm -rf $(BUILD_DIR) $(OBJ_DIR) microcode.bin
 
-.PHONY: all sim test test-kbd clean
+.PHONY: all sim test test-kbd test-uart clean

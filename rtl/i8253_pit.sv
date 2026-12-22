@@ -42,6 +42,7 @@ module i8253_pit (
     logic [2:0]  running;
     logic [2:0]  gate_prev;
     logic [2:0]  gate_rise_pend;
+    logic [2:0]  odd_clk;       // Mode 3 with an odd count: one more clock in the high half
     logic [2:0]  out_r;
 
     assign out = out_r;
@@ -107,6 +108,7 @@ module i8253_pit (
                 running[c]        <= 1'b0;
                 gate_prev[c]      <= 1'b0;
                 gate_rise_pend[c] <= 1'b0;
+                odd_clk[c]        <= 1'b0;
                 out_r[c]          <= 1'b1;
             end
         end else begin
@@ -178,12 +180,16 @@ module i8253_pit (
                             // Mode 3: Square Wave Generator
                             if (gate_rise) begin
                                 cnt[c]     <= {reload[c][15:1], 1'b0};
+                                odd_clk[c] <= reload[c][0];
                                 out_r[c]   <= 1'b1;
                                 running[c] <= 1'b1;
                             end else if (gate[c] && running[c]) begin
-                                if (cnt[c] <= 16'd2 && cnt[c] != 16'd0) begin
-                                    out_r[c] <= ~out_r[c];
-                                    cnt[c]   <= {reload[c][15:1], 1'b0};
+                                if (odd_clk[c]) begin
+                                    odd_clk[c] <= 1'b0;
+                                end else if (cnt[c] <= 16'd2 && cnt[c] != 16'd0) begin
+                                    out_r[c]   <= ~out_r[c];
+                                    cnt[c]     <= {reload[c][15:1], 1'b0};
+                                    odd_clk[c] <= reload[c][0] && !out_r[c];
                                 end else begin
                                     cnt[c] <= dec_cnt(dec_cnt(cnt[c], bcd[c]), bcd[c]);
                                 end
@@ -230,6 +236,7 @@ module i8253_pit (
                             latched[sc] <= 1'b0;
                             loaded[sc]  <= 1'b0;
                             running[sc] <= 1'b0;
+                            odd_clk[sc] <= 1'b0;
                             out_r[sc]   <= (wdata[3:1] == 3'd0) ? 1'b0 : 1'b1;
                         end
                     end

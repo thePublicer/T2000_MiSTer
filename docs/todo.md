@@ -15,7 +15,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 - [x] `rtl/tandy2k_kbd.sv`: PS/2 Set-2 → Tandy 2000 HLE scancode translator (`PIC1 IR0`).
 - [x] `rtl/tandy2k_clkmouse.sv`: SAB3019-compatible 4-register BCD RTC (Month/Date/Hours/Minutes with full rollover and masked readback, synced from MiSTer `RTC`) + 3-button PS/2 mouse adapter (`0x02FC-0x02FF`, `PIC1 IR2`).
 - [x] `rtl/tandy2k_ddram.sv`: Configurable 128 KB–896 KB system RAM in MiSTer DDR3.
-- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 218/218 passing full-system regression tests in `sim/tb_tandy2k.cpp`, plus 18/18 keyboard tests in `sim/tb_kbd.cpp`.
+- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 225/225 passing full-system regression tests in `sim/tb_tandy2k.cpp`, plus 18/18 keyboard tests in `sim/tb_kbd.cpp` and 17/17 serial chip tests in `sim/tb_uart.cpp`.
 
 ## 2. MiSTer FPGA Build & Hardware Verification
 
@@ -69,13 +69,17 @@ Living checklist of completed baseline features and planned work across FPGA har
   - The keypad `+`, `-`, `*` and `/` keys, which the Tandy keyboard does not have, type those characters. Before, `+` was `INSERT`, `-` was `DELETE` and `*` was `PRINT`.
   - The Caps Lock and Num Lock lights of the MiSTer keyboard follow the Tandy's. *(Not yet tried on a MiSTer.)*
   - `F12` opens the MiSTer menu, so programs cannot receive it there. Setting `F12KEYMOD=1` on `hps_io` would pass it on and open the menu with `Win+F12` instead.
-- [ ] `rtl/i8251a_uart.sv`: Add regression tests for 8251A TX/RX loopback with the 8253 Ch1 baud clock.
+- [x] `rtl/i8251a_uart.sv`: serial loopback tests added for the chip alone (`sim/tb_uart.cpp`: all 96 asynchronous formats, transmitter control, errors and breaks) and for the whole system with the 8253 baud clock. In MS-DOS 2.11.02 a line sent to `AUX` at 9600 baud with `--serial-loopback` came back complete. The tests led to these fixes:
+  - A character written just before the transmitter is switched off is now sent. Tandy's `IO.SYS` does this for every character, so the last one sent from DOS stayed in the chip.
+  - 9600 baud ran 8% fast: `rtl/i8253_pit.sv` rounded odd divisors (13) down in square wave mode.
+  - Added parity, 1.5 and 2 stop bits, break detection, and 1x clock reception. Characters of 5 to 7 bits are now received in the right bit positions, and characters sent back to back no longer have a gap of one clock.
+  - Synchronous mode is not implemented. It needs clocks from the remote device, which MiSTer does not provide.
 - [x] `rtl/tandy2k_printer.sv`: Printed bytes go to a fixed-size file mounted in the OSD (`Mount Printer Output:`) or with `--printer-img`; a full or read-only file reads as paper out.
 - [ ] Audit `s80x86` 80186 instruction timing and 8.000 MHz pacing accuracy against real Tandy 2000 hardware.
 
 ## 6. Verilator Simulator & Documentation (`sim/`, `Readme.md`)
 
-- [ ] Expand automated tests (`sim/tb_tandy2k.cpp` and headless runs) to cover formatted HD boot, Hi-Res frame rendering, and UART loopback *(mouse packets `'M'`, `'A'` and `'B'`, idle status `0x70`, and SAB3019 Set/Read RTC round-trip added)*.
+- [ ] Expand automated tests (`sim/tb_tandy2k.cpp` and headless runs) to cover formatted HD boot and Hi-Res frame rendering *(serial loopback, mouse packets `'M'`, `'A'` and `'B'`, idle status `0x70`, and SAB3019 Set/Read RTC round-trip added)*.
 - [ ] Add Dear ImGui enhancements:
   - Drive activity indicators (`led_fdd0`, `led_fdd1`, `led_hd`).
   - In-app blank 10 MB / 20 MB HD image creation.

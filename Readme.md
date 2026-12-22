@@ -11,7 +11,7 @@ MiSTer FPGA core for the **1983 Tandy TRS-80 Model 2000 / 2000HD** personal comp
 | Dual PIC | `rtl/i8259a.sv` | `PIC0` (`0x0060-0x0063` → `INT0`) and `PIC1` (`0x0070-0x0073` → `INT1`) |
 | Timer / Speaker | `rtl/i8253_pit.sv` | `0x0040-0x0047`: Ch0 1.0 MHz speaker, Ch1 2.0 MHz UART baud clock, Ch2 2.0 MHz refresh |
 | Parallel / KBD Mux | `rtl/i8255a_ppi.sv`, `rtl/tandy2k_printer.sv` | `0x0050-0x0057`: Centronics Port A with Mode 1 handshake (`PIC1 IR3`) to a virtual printer that prints to a mounted file, muxed Port B (printer status / keyboard scancode / PCB rev `0x03`), Port C control |
-| Serial | `rtl/i8251a_uart.sv` | `0x0010-0x0013`: Intel 8251A USART (`rxrdy \|\| txrdy` → `PIC0 IR2`) |
+| Serial | `rtl/i8251a_uart.sv` | `0x0010-0x0013`: Intel 8251A USART, asynchronous mode (`rxrdy \|\| txrdy` → `PIC0 IR2`) |
 | Floppy Controller | `rtl/i8272_fdc.sv` | `0x0030-0x0033` (MSR/FIFO), `0x0080` (DMA), `0x0004` (`FLDTC`): Intel 8272A dual 720 KB QD floppy drives |
 | Hard Disk (2000HD) | `rtl/tandy2k_hdc.sv` | `0x026C` (reset), `0x0270-0x027F`: WD1010/WD1100-11 HDC (`PIC0 IR6`, DMA ch 3), two drives (`C:`, `D:`) |
 | Video | `rtl/tandy2k_video.sv` | SMC CRT9007 VPAC (`0x0100-0x017F` low) + Address Control (`0x0100-0x017F` high) + dual CRT9212 DRB + CRT9021B VAC text mode (80x25, 4 KB char RAM at `0xF8000`) + 3-plane 640x400 8-color Hi-Res board (`0xE0000-0xE7FFF`, palette `0x0180-0x018F`, plane select `0x01A0`) |
@@ -108,7 +108,7 @@ tr -d '\000' < printer.txt | tr '\r' '\n' > listing.txt
 Requires `verilator` and `g++`. For the interactive SDL2 GUI simulator, install `libsdl2-dev` (and optionally `libpng-dev` and `pkg-config`):
 
 ```bash
-# Run the 18 keyboard tests and the 218 automated full-system hardware regression tests
+# Run the 18 keyboard, 17 serial chip and 225 automated full-system hardware regression tests
 make -C sim test
 
 # Build the interactive SDL2 + Dear ImGui Verilator simulator
@@ -128,7 +128,7 @@ make -C sim sim
 ./sim/build/Vtandy2k_sim --headless --bios boot.rom --fdd0 dos211.img --frames 10 --screenshot out.png
 ```
 
-Notable CLI options: `--bios`, `--rom-lo`/`--rom-hi`, `--fdd0`, `--fdd1`, `--hdd`, `--hdd2`, `--fdd0-ro`, `--fdd1-ro`, `--hdd-ro`, `--hdd2-ro`, `--ram <128..896>`, `--no-hdc`, `--no-hires` (same as `Hi-Res Board` under `Hardware` in the MiSTer OSD; graphics programs need the board), `--gui`/`--headless`, `--no-imgui`, `--no-audio`, `--scale <N>`, `--monitor <color|green|amber|vm1>` (same as `Monitor` under `Audio & Video` in the MiSTer OSD; `vm1` shows what a VM-1 on the monochrome connector would: text, or Hi-Res plane 0 only), `--scanlines`, `--cycles <N>`, `--frames <N>`, `--reset-at <frame>`, `--screenshot <out.png>`, `--wav <out.wav>`, `--printer <out.bin>`, `--printer-img <file>`, `--log-io`, `--log-fdc`, `--log-hdc`, `--log-vpac`.
+Notable CLI options: `--bios`, `--rom-lo`/`--rom-hi`, `--fdd0`, `--fdd1`, `--hdd`, `--hdd2`, `--fdd0-ro`, `--fdd1-ro`, `--hdd-ro`, `--hdd2-ro`, `--ram <128..896>`, `--no-hdc`, `--no-hires` (same as `Hi-Res Board` under `Hardware` in the MiSTer OSD; graphics programs need the board), `--serial-loopback`, `--gui`/`--headless`, `--no-imgui`, `--no-audio`, `--scale <N>`, `--monitor <color|green|amber|vm1>` (same as `Monitor` under `Audio & Video` in the MiSTer OSD; `vm1` shows what a VM-1 on the monochrome connector would: text, or Hi-Res plane 0 only), `--scanlines`, `--cycles <N>`, `--frames <N>`, `--reset-at <frame>`, `--screenshot <out.png>`, `--wav <out.wav>`, `--printer <out.bin>`, `--printer-img <file>`, `--log-io`, `--log-fdc`, `--log-hdc`, `--log-vpac`.
 
 ### GUI Hotkeys
 

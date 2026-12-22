@@ -30,6 +30,7 @@
 //       The CM-1 and VM-1 pictures for each setting of the graphics/text and VIDOUTS switches
 //   24. Mounted floppies, write protection and geometry survive a ROM download and a reset
 //       An empty floppy drive answers every command with Not Ready
+//   30. Serial port with a loopback plug: data, bit times from the 8253, interrupts, modem lines
 //   29. Mouse 40 Hz reports and button interrupts
 //   28. Hard disk geometry for each supported image size
 //   27. Floppy format and write: data, sector order, IDs that do not fit the disk, write protection
@@ -1249,6 +1250,56 @@ static std::vector<uint8_t> build_hd_geo_bios() {
         }
     }
     out8(0x026C, 0);
+    report_checkpoint(rom, pc, 1);
+    hlt(rom, pc);
+    size_t rv = 0x1FF0;
+    emit8(rom, rv, 0xEA); emit16(rom, rv, 0x0000); emit16(rom, rv, 0xFE00);
+    return rom;
+}
+
+// Test 30: serial port with a loopback plug, driven as IO.SYS does it: for each character switch TxEN on, wait for
+// the interrupt request, write the byte, switch TxEN off. For each setting (8253 divisor, 8251A mode) the reports are:
+// status and port 0x0000 bits 1:0 with DTR and RTS off, the same with them on, then each character read back.
+struct SerialCase { uint16_t divisor; uint8_t mode; };
+static const std::vector<SerialCase> serial_cases = {
+    {13, 0x4E},     // 9600 baud, 8 data bits, no parity, 1 stop bit
+    {104, 0xFA},    // 1200 baud, 7 data bits, even parity, 2 stop bits
+    {833, 0x5D},    // 2400 baud at 1x: 8 data bits, odd parity, 1 stop bit
+};
+static const uint8_t serial_text[3] = {0x55, 0x32, 0x0F};
+static std::vector<uint8_t> build_serial_bios() {
+    std::vector<uint8_t> rom(8192, 0xFF);
+    size_t pc = 0;
+    auto out8 = [&](uint16_t port, uint8_t v) { mov_dx_imm(rom, pc, port); mov_ax_imm(rom, pc, v); out_dx_al(rom, pc); };
+    auto report = [&](uint16_t port, uint8_t mask) {
+        mov_dx_imm(rom, pc, port); in_al_dx(rom, pc);
+        emit8(rom, pc, 0x24); emit8(rom, pc, mask);             // and al, mask
+        mov_dx_imm(rom, pc, 0x0354); out_dx_al(rom, pc);
+    };
+    auto wait_irq = [&]() {
+        const size_t poll = pc;
+        in_al_imm(rom, pc, 0x60);
+        emit8(rom, pc, 0xA8); emit8(rom, pc, 0x04);             // test al, 0x04
+        emit8(rom, pc, 0x74); emit8(rom, pc, static_cast<uint8_t>(poll - (pc + 1))); // jz poll
+    };
+    cli(rom, pc);
+    out8(0x0060, 0x1B); out8(0x0062, 0x40); out8(0x0062, 0x01); out8(0x0062, 0xFF); // PIC0 level mode: IRR follows IRQ
+    out8(0x0000, 0x10);                                         // Baud clock on
+    for (size_t n = 0; n < serial_cases.size(); n++) {
+        const SerialCase& c = serial_cases[n];
+        out8(0x0352, n);
+        out8(0x0046, 0x76); out8(0x0042, c.divisor & 0xFF); out8(0x0042, c.divisor >> 8);
+        for (uint8_t v : {0x00, 0x00, 0x00, 0x40}) out8(0x0012, v);
+        out8(0x0012, c.mode);
+        out8(0x0012, 0x14); report(0x0012, 0xFF); report(0x0000, 0x03);
+        out8(0x0012, 0x36); report(0x0012, 0xFF); report(0x0000, 0x03);
+        for (uint8_t v : serial_text) {
+            out8(0x0012, 0x27); wait_irq();                     // TxRDY
+            out8(0x0010, v);    out8(0x0012, 0x36);
+            wait_irq();                                         // RxRDY
+            report(0x0012, 0x3A); report(0x0010, 0xFF);
+        }
+    }
     report_checkpoint(rom, pc, 1);
     hlt(rom, pc);
     size_t rv = 0x1FF0;
@@ -2519,6 +2570,49 @@ int main(int argc, char** argv) {
         seq("HDC write of 2 sectors stays busy",  20, {0x00, 0xD8, 0x00, 0xD8, 0x40, 0x50});
     }
 
+    // Test 30: serial loopback
+    {
+        std::vector<uint8_t> got;
+        std::vector<std::vector<int>> edges(serial_cases.size());   // Clocks at which TxD changed
+        size_t cur = 0;
+        bool done = false, line = true;
+        download(build_serial_bios());
+        for (int cyc = 0; cyc < 20000000 && !done; cyc++) {
+            dut->uart_rxd   = dut->uart_txd;
+            dut->uart_cts_n = dut->uart_rts_n;
+            dut->uart_dcd   = dut->uart_rts_n;
+            dut->uart_dsr_n = dut->uart_dtr_n;
+            tick();
+            if (bool(dut->uart_txd) != line) { line = dut->uart_txd; edges[cur].push_back(cyc); }
+            if (!dut->dbg_io_wr) continue;
+            const uint32_t port = dut->dbg_bus_addr & 0xFFFF;
+            if (port == 0x0354) got.push_back(dut->dbg_bus_data & 0xFF);
+            if (port == 0x0352) cur = std::min<size_t>(dut->dbg_bus_data & 0xFF, serial_cases.size() - 1);
+            if (port == 0x0370) done = true;
+        }
+        dut->uart_rxd = 1; dut->uart_cts_n = 0; dut->uart_dcd = 0; dut->uart_dsr_n = 0;
+        const bool ok = done && got.size() == 10 * serial_cases.size();
+        got.resize(10 * serial_cases.size(), 0xEE);
+        bool lines_ok = ok;
+        for (size_t n = 0; n < serial_cases.size(); n++) {
+            const SerialCase& c = serial_cases[n];
+            const uint8_t* g = &got[10 * n];
+            const uint8_t want_lines[4] = {0x05, 0x03, 0x85, 0x01}; // DSR; RI* off, DCD*
+            if (!std::equal(want_lines, want_lines + 4, g)) lines_ok = false;
+            bool data_ok = ok;
+            for (int i = 0; i < 3; i++) if (g[4 + 2 * i] != 0x02 || g[5 + 2 * i] != serial_text[i]) data_ok = false;
+            const int baud = 2000000 / c.divisor / ((c.mode & 3) == 1 ? 1 : 16);
+            const std::string name = "Serial loopback, " + std::to_string(baud) + " baud";
+            check((name + " data").c_str(), data_ok, g[5], serial_text[0]);
+            // 55h changes the line at every bit: its first 7 data bits span exactly 7 bit times
+            const int bit = 28 * c.divisor * ((c.mode & 3) == 1 ? 1 : 16);
+            const int span = edges[n].size() > 8 ? edges[n][7] - edges[n][0] : 0;
+            check((name + " bit time").c_str(), span == 7 * bit, span / 7, bit);
+            if (!data_ok) { for (int i = 0; i < 10; i++) printf(" %02X", g[i]); printf("\n"); }
+        }
+        check("Serial DTR-DSR and RTS-CTS-DCD", lines_ok, got[0], 0x05);
+    }
+
     // Test 29: mouse reports and button interrupts
     {
         std::vector<uint8_t> got;
@@ -2823,7 +2917,7 @@ int main(int argc, char** argv) {
 
     delete dut;
     if (fails == 0) {
-        printf("\nALL 218 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 225 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);

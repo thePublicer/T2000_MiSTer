@@ -589,7 +589,8 @@ module tandy2k_top #(
         if (cpu_reset) pit_ch1_prev <= 1'b0;
         else           pit_ch1_prev <= pit_out[1];
     end
-    wire uart_clk_en = !extclk && pit_out[1] && !pit_ch1_prev;
+    wire uart_rxc_en = !extclk &&  pit_out[1] && !pit_ch1_prev;
+    wire uart_txc_en = !extclk && !pit_out[1] &&  pit_ch1_prev;
 
     // Speaker audio output: level = !(spkrdata & outspkr), AC-coupled (DC blocker)
     wire spkr_level = !(spkrdata && pit_out[0]);
@@ -618,8 +619,8 @@ module tandy2k_top #(
         .a0     (io_waddr[1]),
         .wdata  (io_wdata[7:0]),
         .rdata  (uart_rdata),
-        .txc_en (uart_clk_en),
-        .rxc_en (uart_clk_en),
+        .txc_en (uart_txc_en),
+        .rxc_en (uart_rxc_en),
         .rxd    (uart_rxd),
         .txd    (uart_txd),
         .dsr_n  (uart_dsr_n),

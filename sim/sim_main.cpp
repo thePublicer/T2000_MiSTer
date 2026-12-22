@@ -13,6 +13,7 @@
 //    --ram <128..896>          System RAM size in KB (default: 768)
 //    --no-hdc                  Disable Tandy 2000HD WD1010 HDC
 //    --no-hires                Remove the Hi-Res graphics board
+//    --serial-loopback         Loopback plug on the serial port
 //    --gui / --headless        Enable SDL2 GUI (default if built with SDL2)
 //    --no-imgui                Disable Dear ImGui overlay in GUI mode
 //    --no-audio                Disable SDL2 audio output
@@ -750,7 +751,8 @@ void print_usage(const char *prog) {
         << "  --hdd2-ro                 Mount Hard Disk D: read-only\n"
         << "  --ram <KB>                RAM size: 128,256,384,512,640,768,896 (default: 768)\n"
         << "  --no-hdc                  Disable Tandy 2000HD WD1010 HDC\n"
-        << "  --no-hires                Remove the Hi-Res graphics board\n\n"
+        << "  --no-hires                Remove the Hi-Res graphics board\n"
+        << "  --serial-loopback         Loopback plug on the serial port (TXD-RXD, RTS-CTS-DCD, DTR-DSR)\n\n"
         << "Display & Audio:\n"
         << "  --gui                     Run with SDL2 GUI (default when compiled with SDL2)\n"
         << "  --headless                Run without SDL2 window or audio\n"
@@ -798,6 +800,7 @@ int main(int argc, char **argv) {
     int ram_kb = 768;
     bool hdc_en = true;
     bool hires_board = true;
+    bool serial_loopback = false;
 
 #ifdef USE_SDL2
     bool use_gui = true;
@@ -875,6 +878,8 @@ int main(int argc, char **argv) {
             ram_kb = std::atoi(need_val("--ram").c_str());
         } else if (arg == "--no-hdc") {
             hdc_en = false;
+        } else if (arg == "--serial-loopback") {
+            serial_loopback = true;
         } else if (arg == "--no-hires") {
             hires_board = false;
         } else if (arg == "--gui") {
@@ -1081,6 +1086,12 @@ int main(int argc, char **argv) {
     };
 
     auto tick = [&]() {
+        if (serial_loopback) {
+            dut->uart_rxd   = dut->uart_txd;
+            dut->uart_cts_n = dut->uart_rts_n;
+            dut->uart_dcd   = dut->uart_rts_n;
+            dut->uart_dsr_n = dut->uart_dtr_n;
+        }
         dut->clk_sys = 0;
         dut->eval();
 #ifdef USE_TRACE
