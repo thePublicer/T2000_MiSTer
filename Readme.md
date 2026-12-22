@@ -47,6 +47,10 @@ The WD1010/WD1100-11 hard disk controller (`rtl/tandy2k_hdc.sv`) uses raw 512-by
 
 To make one of the other sizes, use its sector count or exact size in the commands below.
 
+### In the Simulator
+
+`Windows > Drives & Media` makes blank images of 5, 10, 15, 20 (4 heads) and 30 MB and mounts them as `C:` or `D:`. It never replaces a file that exists. Reset the machine afterwards.
+
 ### Linux / macOS
 
 ```bash
@@ -109,7 +113,7 @@ tr -d '\000' < printer.txt | tr '\r' '\n' > listing.txt
 Requires `verilator` and `g++`. For the interactive SDL2 GUI simulator, install `libsdl2-dev` (and optionally `libpng-dev` and `pkg-config`):
 
 ```bash
-# Run the 18 keyboard, 17 serial chip, 22 floppy controller, 86 CPU speed and 234 automated full-system hardware regression tests
+# Run the 18 keyboard, 17 serial chip, 23 floppy controller, 86 CPU speed and 234 automated full-system hardware regression tests
 make -C sim test
 
 # Run the full-system tests with the CPU at its real 8 MHz speed, as on MiSTer
@@ -140,6 +144,12 @@ make -C sim sim PACING=1 BUILD_DIR=build_paced
 ```
 
 Notable CLI options: `--bios`, `--rom-lo`/`--rom-hi`, `--fdd0`, `--fdd1`, `--hdd`, `--hdd2`, `--fdd0-ro`, `--fdd1-ro`, `--hdd-ro`, `--hdd2-ro`, `--ram <128..896>`, `--no-hdc`, `--no-hires` (same as `Hi-Res Board` under `Hardware` in the MiSTer OSD; graphics programs need the board), `--real-floppy` (same as `Floppy Speed: Original` under `Hardware` in the MiSTer OSD; the simulator runs floppies without delays unless you give it), `--serial-loopback`, `--gui`/`--headless`, `--no-imgui`, `--no-audio`, `--scale <N>`, `--monitor <color|green|amber|vm1>` (same as `Monitor` under `Audio & Video` in the MiSTer OSD; `vm1` shows what a VM-1 on the monochrome connector would: text, or Hi-Res plane 0 only), `--scanlines`, `--cycles <N>`, `--frames <N>`, `--reset-at <frame>`, `--screenshot <out.png>`, `--wav <out.wav>`, `--printer <out.bin>`, `--printer-img <file>`, `--log-io`, `--log-fdc`, `--log-hdc`, `--log-vpac`.
+
+### GUI Windows
+
+- **Drive lights**, in the menu bar: one for each of `A:` to `D:`, green while the drive is in use and red while it writes.
+- **Windows > Drives & Media**: mount, eject and swap disks, and make blank hard disk images.
+- **Windows > Serial & I/O Log**: bytes sent (`TX`) and read (`RX`) by software on the serial port, and floppy, hard disk, video or all I/O port accesses while the window is open, with the time in the Tandy's milliseconds. `Copy All` puts the log on the clipboard.
 
 ### GUI Hotkeys
 

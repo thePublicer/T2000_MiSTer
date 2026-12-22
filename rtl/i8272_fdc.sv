@@ -195,7 +195,6 @@ module i8272_fdc #(
 
     // Tandy 2000 wires 8272A INTRQ directly to 8259A PIC0 IR4
     assign fdc_int   = intrq;
-    assign drive_led = { (state != ST_IDLE) && mounted[1], (state != ST_IDLE) && mounted[0] };
 
     // Per-drive cylinder, busy flags, pending seek/reset interrupts & completion delays
     logic [7:0]  pcn [0:3];
@@ -230,6 +229,9 @@ module i8272_fdc #(
     logic        hdl;
     logic [6:0]  motor_ticks;   // Ticks left: head unload while hdl = 1, then the one-shot
     logic [20:0] motor_div;
+    // Lit while its drive reads, writes, formats or moves the head. cmd_active is only set with a disk in the drive
+    assign       drive_led = {(cmd_active && cur_us[0]) || (drive_busy[1] && mounted[1]),
+                              (cmd_active && !cur_us[0]) || (drive_busy[0] && mounted[0])};
     wire         motor_on = hdl || (motor_ticks != 7'd0);
 
     always_comb begin

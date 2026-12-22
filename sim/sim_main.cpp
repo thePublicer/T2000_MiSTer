@@ -39,6 +39,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -514,6 +515,26 @@ struct VirtualDrive {
         imd_decoded = false;
     }
 };
+
+#ifdef USE_IMGUI
+// Makes a file of zeros for a blank hard disk. Never replaces a file that exists
+bool create_blank_image(const std::string &path, size_t size, std::string &msg) {
+    FILE *fp = std::fopen(path.c_str(), "wbx");
+    if (!fp) {
+        msg = (errno == EEXIST) ? "Not created, a file with this name exists: " + path
+                                : "Cannot create " + path + ": " + std::strerror(errno);
+        return false;
+    }
+    const std::vector<uint8_t> zeros(size, 0);
+    const bool written = std::fwrite(zeros.data(), 1, size, fp) == size;
+    if (std::fclose(fp) != 0 || !written) {
+        std::remove(path.c_str());
+        msg = "Cannot write " + path;
+        return false;
+    }
+    return true;
+}
+#endif
 
 struct ScriptKeyEvent {
     int frame;
@@ -1317,6 +1338,22 @@ int main(int argc, char **argv) {
     };
 
 #ifdef USE_SDL2
+    // Drive lights. Most accesses are much shorter than the time between two pictures, so each one is kept
+    // until it has been seen, then shown for a moment
+    uint8_t  led_used = 0, led_wrote = 0;           // Bits 0-3 = A: B: C: D:, since the last picture
+    uint32_t led_used_until[4] = {}, led_wrote_until[4] = {};
+    int      led_state[4] = {};
+    int      hd_selected = 0;
+    auto update_leds = [&]() {
+        const uint32_t now = SDL_GetTicks();
+        for (int d = 0; d < 4; ++d) {
+            if (led_used  >> d & 1) led_used_until[d]  = now + 120;
+            if (led_wrote >> d & 1) led_wrote_until[d] = now + 120;
+            led_state[d] = (led_wrote_until[d] > now) ? 2 : (led_used_until[d] > now) ? 1 : 0;
+        }
+        led_used = led_wrote = 0;
+    };
+
     auto save_gui_screenshot = [&]() {
         char fname[128];
         std::snprintf(fname, sizeof(fname), "tandy2k_screenshot_%03d.png", screenshot_counter++);
@@ -1327,6 +1364,7 @@ int main(int argc, char **argv) {
     };
 
     auto sync_ui_state = [&]() {
+        update_leds();
 #ifdef USE_IMGUI
         ui.paused = paused;
         ui.cycles = cycles;
@@ -1338,9 +1376,7 @@ int main(int argc, char **argv) {
         ui.cpu_halted = (dut->dbg_cpu_halted != 0);
         ui.last_io_addr = dut->dbg_last_io_addr;
         ui.last_io_data = dut->dbg_last_io_data;
-        ui.led_fdd0 = (dut->led_fdd0 != 0);
-        ui.led_fdd1 = (dut->led_fdd1 != 0);
-        ui.led_hd = (dut->led_hd != 0);
+        std::copy(led_state, led_state + 4, ui.drive_led);
         ui.mouse_grabbed = sdl.is_mouse_grabbed();
         ui.audio_muted = sdl.audio_muted;
         ui.fullscreen = sdl.is_fullscreen();
@@ -1484,6 +1520,16 @@ int main(int argc, char **argv) {
             }
             toast_msg = std::string("HD ") + char('C' + h) + ": " + msg;
         }
+        if (ui.req_create_hd >= 0 && ui.req_create_hd < 2) {
+            const int h = ui.req_create_hd;
+            ui.req_create_hd = -1;
+            std::string msg;
+            if (create_blank_image(ui.req_create_hd_path, ui.req_create_hd_size, msg)) {
+                drives[2 + h].flush_if_dirty();
+                if (drives[2 + h].load(ui.req_create_hd_path, false, msg)) pulse_mount(2 + h);
+            }
+            toast_msg = std::string("HD ") + char('C' + h) + ": " + msg;
+        }
 #endif
     };
 #endif
@@ -1498,7 +1544,7 @@ int main(int argc, char **argv) {
             process_ui_and_sdl();
             sync_ui_state();
             sdl.update_title_if_due(cycles, active_w, active_h,
-                                    dut->led_fdd0 != 0, dut->led_fdd1 != 0, dut->led_hd != 0);
+                                    led_state[0] != 0, led_state[1] != 0, led_state[2] || led_state[3]);
 #ifdef USE_IMGUI
             sdl.present_frame(fb, FB_MAX_W, active_w, active_h, false,
                               aspect_4_3, scanlines, enable_imgui ? &ui : nullptr);
@@ -1524,7 +1570,7 @@ int main(int argc, char **argv) {
             if (sdl.consume_ui_dirty() || sdl.should_present_periodic(50)) {
                 sync_ui_state();
                 sdl.update_title_if_due(cycles, active_w, active_h,
-                                        dut->led_fdd0 != 0, dut->led_fdd1 != 0, dut->led_hd != 0);
+                                        led_state[0] != 0, led_state[1] != 0, led_state[2] || led_state[3]);
 #ifdef USE_IMGUI
                 sdl.present_frame(fb, FB_MAX_W, active_w, active_h, false,
                                   aspect_4_3, scanlines, enable_imgui ? &ui : nullptr);
@@ -1590,6 +1636,23 @@ int main(int argc, char **argv) {
 
         // Service MiSTer virtual SD card reads/writes
         service_sd();
+
+#ifdef USE_SDL2
+        if (use_gui) {
+            const bool io_wr = (dut->dbg_io_wr != 0), io_rd = (dut->dbg_io_rd != 0);
+            if (io_wr || io_rd) {
+                const uint16_t port = static_cast<uint16_t>(dut->dbg_bus_addr & 0xFFFFU);
+                if (io_wr && port == 0x027C) hd_selected = (dut->dbg_bus_data >> 3) & 1; // SDH register
+                if (port == 0x026C) hd_selected = 0;
+#ifdef USE_IMGUI
+                ui.log.add(cycles, port, dut->dbg_bus_data, io_wr, dut->dbg_io_word != 0);
+#endif
+            }
+            led_used  |= static_cast<uint8_t>((dut->led_fdd0 ? 1 : 0) | (dut->led_fdd1 ? 2 : 0) |
+                                              (dut->led_hd ? 4 << hd_selected : 0));
+            led_wrote |= static_cast<uint8_t>(dut->sd_wr & 0xF);
+        }
+#endif
 
         // Optional subsystem logging (use dbg_bus_addr & dbg_bus_data directly on dbg_io_wr/rd)
         if ((log_io || log_fdc || log_hdc || log_vpac) && (dut->dbg_io_wr || dut->dbg_io_rd)) {
@@ -1658,7 +1721,7 @@ int main(int argc, char **argv) {
                         process_ui_and_sdl();
                         sync_ui_state();
                         sdl.update_title_if_due(cycles, active_w, active_h,
-                                                dut->led_fdd0 != 0, dut->led_fdd1 != 0, dut->led_hd != 0);
+                                                led_state[0] != 0, led_state[1] != 0, led_state[2] || led_state[3]);
 #ifdef USE_IMGUI
                         sdl.present_frame(fb, FB_MAX_W, active_w, active_h, true,
                                           aspect_4_3, scanlines, enable_imgui ? &ui : nullptr);

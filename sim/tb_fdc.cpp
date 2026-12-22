@@ -4,6 +4,8 @@
 //  1. Late terminal count, without drive delays (fast = 1)
 //  2. Speed of a real drive (fast = 0): rotation, stepping, head load, format
 //
+//  3. Drive lights
+//
 //  The controller hands over a sector in microseconds, but software written
 //  for a real drive (16 ms per sector) may take its time before it ends the
 //  transfer. The terminal count must still count, in reads and in writes.
@@ -22,6 +24,7 @@ static int passed = 0, failed = 0;
 static int sd_left = 0, sd_pos = 0;     // Sector transfer with the MiSTer side
 static int sd_late = 0;                 // Clocks before the card answers
 static bool sd_write = false;
+static int lit_read = 0;                // Drive lights seen in transfers on drive A
 
 static void clk() {
     dut->clk = 0; dut->eval(); dut->clk = 1; dut->eval(); now++;
@@ -61,6 +64,7 @@ static void transfer(const char *name, bool write, int first, int count, int eot
             if (write) { dut->host_wdata = data[n]; dut->dma_wr = 1; }
             else       { same &= dut->dma_rdata == data[n]; dut->dma_rd = 1; }
             n++;
+            lit_read |= dut->drive_led;
             clk(); dut->dma_wr = 0; dut->dma_rd = 0; idle(4);
         } else clk();
     }
@@ -175,6 +179,25 @@ static void real_speed() {
     range("Format a track: one turn, index to index", ms, 199, 201, ok);
 }
 
+// Each drive's light must show only its own work. Leaves a read of drive B waiting for the SD card, so it runs last
+static void lights() {
+    int seen[4] = {};
+    auto watch = [&](int ms) { int lit = 0; for (int i = 0; i < ms * MS; i++) { clk(); lit |= dut->drive_led; } return lit; };
+    dut->fast = 0;
+    seen[0] = watch(20);
+    for (int v : {0x0F, 0x01, 0x05}) out(uint8_t(v));   // Seek on drive B
+    seen[1] = watch(10);
+    watch(60);
+    out(0x08);                                          // Sense its end: no drive is used
+    for (int i = 0; i < 2; i++) { dut->fifo_rd = 1; clk(); dut->fifo_rd = 0; idle(20); }
+    seen[2] = watch(1);
+    for (int v : {0x46, 0x01, 0x05, 0x00, 0x01, 0x02, 0x09, 0x2A, 0xFF}) out(uint8_t(v));
+    seen[3] = watch(100);
+    const bool ok = !seen[0] && seen[1] == 2 && !seen[2] && seen[3] == 2 && lit_read == 1;
+    printf("  %-52s : %s (%d %d %d %d, drive A %d)\n", "Drive lights", ok ? "PASS" : "FAIL", seen[0], seen[1], seen[2], seen[3], lit_read);
+    (ok ? passed : failed)++;
+}
+
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
     dut = new Vi8272_fdc;
@@ -194,6 +217,7 @@ int main(int argc, char **argv) {
     transfer("Write to the end of the track, never stopped",    true,  8, 2, 9, -1,   0x40, 0x80);
     transfer("Write one sector, stop after 0.5 ms",             true,  3, 1, 9, 0.5,  0x00, 0x00);
     real_speed();
+    lights();
 
     printf("%s: %d passed, %d failed\n", failed ? "FLOPPY CONTROLLER TESTS FAILED" : "ALL FLOPPY CONTROLLER TESTS PASSED!", passed, failed);
     delete dut;

@@ -17,10 +17,97 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <string>
 #include <vector>
 
 namespace tandy2k_imgui {
+
+// Hard disk sizes the core knows, by exact image size (see Readme.md)
+struct HdSize {
+    const char *label;
+    const char *file;
+    int cyls, heads;
+    size_t bytes() const { return static_cast<size_t>(cyls) * static_cast<size_t>(heads) * 17U * 512U; }
+};
+static constexpr HdSize kHdSizes[] = {
+    {"5 MB (306 cylinders, 2 heads)", "hd5m.img", 306, 2},
+    {"10 MB (306 cylinders, 4 heads)", "hd10m.img", 306, 4},
+    {"15 MB (306 cylinders, 6 heads)", "hd15m.img", 306, 6},
+    {"20 MB (615 cylinders, 4 heads)", "hd20m.img", 615, 4},
+    {"30 MB (615 cylinders, 6 heads)", "hd30m.img", 615, 6},
+};
+
+// What the log window shows. sim_main adds to it as the machine runs; the oldest entries go first
+struct LogBuffer {
+    static constexpr size_t kMaxIo = 20000, kMaxSerial = 5000;
+
+    struct Io {
+        uint64_t cycle;
+        uint16_t port, data;
+        bool write, word;
+        uint32_t times;             // The same access in a row, as when software polls a status
+    };
+    struct Serial {                 // Up to 16 bytes in a row in one direction
+        uint64_t cycle;
+        bool sent;
+        std::string bytes;
+    };
+    std::deque<Io> io;
+    std::deque<Serial> serial;
+    bool show_all = false, show_fdc = true, show_hdc = true, show_vpac = false;
+    bool recording = false;         // I/O is recorded only while the window is open
+
+    static bool is_fdc(uint16_t p)  { return p == 0x0004 || (p >= 0x0030 && p <= 0x0033) || p == 0x0080; }
+    static bool is_hdc(uint16_t p)  { return p == 0x026C || (p >= 0x0270 && p <= 0x027F); }
+    static bool is_vpac(uint16_t p) { return p >= 0x0100 && p <= 0x01AF; }
+
+    void add(uint64_t cycle, uint16_t port, uint16_t data, bool write, bool word) {
+        if (port == 0x0010) {       // 8251A data register
+            if (serial.empty() || serial.back().sent != write || serial.back().bytes.size() >= 16) {
+                if (serial.size() >= kMaxSerial) serial.pop_front();
+                serial.push_back({cycle, write, {}});
+            }
+            serial.back().bytes.push_back(static_cast<char>(data & 0xFF));
+        }
+        if (recording && (show_all || (show_fdc && is_fdc(port)) || (show_hdc && is_hdc(port)) ||
+                          (show_vpac && is_vpac(port)))) {
+            if (!io.empty()) {
+                Io &e = io.back();
+                if (e.port == port && e.data == data && e.write == write && e.word == word) {
+                    e.times++;
+                    return;
+                }
+            }
+            if (io.size() >= kMaxIo) io.pop_front();
+            io.push_back({cycle, port, data, write, word, 1});
+        }
+    }
+
+    static std::string text(const Io &e) {
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), e.word ? "%12.3f ms  %s %04X = %04X  %s" : "%12.3f ms  %s %04X =   %02X  %s",
+                      static_cast<double>(e.cycle) / 56000.0, e.write ? "WR" : "RD", e.port, e.data,
+                      is_fdc(e.port) ? "Floppy" : is_hdc(e.port) ? "Hard disk" : is_vpac(e.port) ? "Video" : "");
+        return e.times > 1 ? std::string(buf) + "  x " + std::to_string(e.times) : std::string(buf);
+    }
+    static std::string text(const Serial &e) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%12.3f ms  %s ", static_cast<double>(e.cycle) / 56000.0, e.sent ? "TX" : "RX");
+        std::string out = buf, chars;
+        for (size_t i = 0; i < 16; ++i) {
+            if (i < e.bytes.size()) {
+                const unsigned char c = static_cast<unsigned char>(e.bytes[i]);
+                std::snprintf(buf, sizeof(buf), " %02X", c);
+                out += buf;
+                chars += (c >= 0x20 && c < 0x7F) ? static_cast<char>(c) : '.';
+            } else {
+                out += "   ";
+            }
+        }
+        return out + "  " + chars;
+    }
+};
 
 struct UiState {
     // Visibility & execution
@@ -37,9 +124,7 @@ struct UiState {
     bool cpu_halted = false;
     uint16_t last_io_addr = 0;
     uint16_t last_io_data = 0;
-    bool led_fdd0 = false;
-    bool led_fdd1 = false;
-    bool led_hd = false;
+    int drive_led[4] = {0, 0, 0, 0}; // A: B: C: D:, 0 = off, 1 = in use, 2 = writing
     bool mouse_grabbed = false;
 
     // Video & Audio settings
@@ -92,6 +177,12 @@ struct UiState {
     std::string req_mount_hd_path;
     bool req_mount_hd_ro = false;
     int req_eject_hd = -1;
+
+    int req_create_hd = -1;    // Make a blank image and mount it as 0 = C:, 1 = D:
+    std::string req_create_hd_path;
+    size_t req_create_hd_size = 0;
+
+    LogBuffer log;
 
     std::string status_toast;
 };
@@ -205,6 +296,8 @@ public:
         if (show_drives_win_)   draw_drives_window(ui);
         if (show_hardware_win_) draw_hardware_window(ui);
         if (show_controls_win_) draw_controls_window();
+        ui.log.recording = show_log_win_;
+        if (show_log_win_)      draw_log_window(ui);
         any_popup_open_ = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
 
         ImGui::Render();
@@ -245,9 +338,25 @@ private:
         c[ImGuiCol_SliderGrab]    = ImVec4(0.32f, 0.92f, 0.48f, 0.90f);
     }
 
-    static void draw_led_dot(const char *label, bool on, ImVec4 on_col) {
-        ImVec4 col = on ? on_col : ImVec4(0.28f, 0.30f, 0.30f, 1.0f);
-        ImGui::TextColored(col, "%s", label);
+    // A lamp and its label: green while the drive is in use, red while it writes
+    static void draw_drive_led(const char *label, int state) {
+        const ImU32 col = state == 2 ? IM_COL32(255, 70, 50, 255) : state == 1 ? IM_COL32(75, 242, 115, 255)
+                                                                               : IM_COL32(55, 62, 60, 255);
+        const float h = ImGui::GetTextLineHeight(), radius = h * 0.32f, x = ImGui::GetCursorScreenPos().x;
+        ImGui::Dummy(ImVec2(radius * 2.0f, h));
+        ImGui::SameLine(0.0f, 3.0f);
+        if (state) ImGui::TextUnformatted(label);
+        else       ImGui::TextDisabled("%s", label);
+        const float y = ImGui::GetItemRectMin().y + h * 0.5f; // In line with the label, in the menu bar too
+        ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(x + radius, y), radius, col);
+    }
+
+    static void draw_drive_leds(const UiState &ui) {
+        static constexpr const char *kNames[4] = {"A", "B", "C", "D"};
+        for (int d = 0; d < 4; ++d) {
+            if (d) ImGui::SameLine(0.0f, 7.0f);
+            draw_drive_led(kNames[d], ui.drive_led[d]);
+        }
     }
 
     static const char *monitor_name(int mode) {
@@ -357,12 +466,13 @@ private:
                 ImGui::MenuItem("Status & Drive LEDs", nullptr, &show_status_win_);
                 ImGui::MenuItem("Drives & Media", nullptr, &show_drives_win_);
                 ImGui::MenuItem("Hardware & Debug Logs", nullptr, &show_hardware_win_);
+                ImGui::MenuItem("Serial & I/O Log", nullptr, &show_log_win_);
                 ImGui::MenuItem("Controls & Hotkeys", nullptr, &show_controls_win_);
                 ImGui::EndMenu();
             }
 
             // Compact right-aligned live status strip
-            const float right_w = 270.0f + (ui.paused ? 65.0f : 0.0f);
+            const float right_w = 330.0f + (ui.paused ? 65.0f : 0.0f);
             float avail = ImGui::GetContentRegionAvail().x;
             if (avail > right_w) {
                 ImGui::SameLine(ImGui::GetCursorPosX() + avail - right_w);
@@ -373,9 +483,8 @@ private:
                 ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.20f, 1.0f), "[PAUSED]");
                 ImGui::SameLine();
             }
-            draw_led_dot("A", ui.led_fdd0, ImVec4(0.30f, 0.95f, 0.45f, 1.0f)); ImGui::SameLine(0.0f, 4.0f);
-            draw_led_dot("B", ui.led_fdd1, ImVec4(0.30f, 0.95f, 0.45f, 1.0f)); ImGui::SameLine(0.0f, 4.0f);
-            draw_led_dot("HD", ui.led_hd,   ImVec4(1.00f, 0.55f, 0.20f, 1.0f)); ImGui::SameLine(0.0f, 10.0f);
+            draw_drive_leds(ui);
+            ImGui::SameLine(0.0f, 10.0f);
             ImGui::TextDisabled("%dx%d | %.1f FPS | %.2f MHz", ui.video_w, ui.video_h, ui.fps, ui.mhz);
 
             ImGui::EndMainMenuBar();
@@ -397,9 +506,8 @@ private:
             ImGui::Separator();
             ImGui::Text("Drives:");
             ImGui::SameLine();
-            draw_led_dot("[FDD A]", ui.led_fdd0, ImVec4(0.30f, 0.95f, 0.45f, 1.0f)); ImGui::SameLine();
-            draw_led_dot("[FDD B]", ui.led_fdd1, ImVec4(0.30f, 0.95f, 0.45f, 1.0f)); ImGui::SameLine();
-            draw_led_dot("[HD]",  ui.led_hd,   ImVec4(1.00f, 0.55f, 0.20f, 1.0f));
+            draw_drive_leds(ui);
+            ImGui::TextDisabled("Green: in use   Red: writing");
 
             ImGui::Separator();
             if (ImGui::Button(ui.paused ? "Resume" : "Pause")) ui.paused = !ui.paused;
@@ -412,7 +520,7 @@ private:
     }
 
     void draw_drives_window(UiState &ui) {
-        ImGui::SetNextWindowSize(ImVec2(480.0f, 0.0f), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(480.0f, 0.0f)); // Always as high as its contents, so messages show
         const bool open = ImGui::Begin("Drives & Media", &show_drives_win_);
         record_current_window_rect();
         if (open) {
@@ -477,9 +585,37 @@ private:
                 ImGui::PopID();
             }
 
+            ImGui::Separator();
+            ImGui::Text("New blank hard disk image:");
+            ImGui::SetNextItemWidth(270.0f);
+            if (ImGui::BeginCombo("Size", kHdSizes[new_hd_size_].label)) {
+                for (int i = 0; i < static_cast<int>(IM_ARRAYSIZE(kHdSizes)); ++i) {
+                    if (!ImGui::Selectable(kHdSizes[i].label, i == new_hd_size_)) continue;
+                    // The suggested name follows the size until the user types another
+                    if (!std::strcmp(new_hd_buf_, kHdSizes[new_hd_size_].file)) {
+                        std::snprintf(new_hd_buf_, sizeof(new_hd_buf_), "%s", kHdSizes[i].file);
+                    }
+                    new_hd_size_ = i;
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::SetNextItemWidth(270.0f);
+            ImGui::InputText("File", new_hd_buf_, sizeof(new_hd_buf_));
+            for (int h = 0; h < 2; ++h) {
+                if (h) ImGui::SameLine();
+                if (ImGui::Button(h ? "Create as D:" : "Create as C:") && new_hd_buf_[0] != '\0') {
+                    ui.req_create_hd = h;
+                    ui.req_create_hd_path = new_hd_buf_;
+                    ui.req_create_hd_size = kHdSizes[new_hd_size_].bytes();
+                }
+            }
+            ImGui::TextDisabled("Then reset, start MS-DOS from a floppy and run HFORMAT");
+
             if (!ui.status_toast.empty()) {
                 ImGui::Separator();
-                ImGui::TextColored(ImVec4(0.45f, 0.95f, 0.55f, 1.0f), "%s", ui.status_toast.c_str());
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.95f, 0.55f, 1.0f));
+                ImGui::TextWrapped("%s", ui.status_toast.c_str());
+                ImGui::PopStyleColor();
             }
         }
         ImGui::End();
@@ -506,6 +642,64 @@ private:
             if (ui.log_fdc)  ImGui::Checkbox("Floppy FDC (--log-fdc)", ui.log_fdc);
             if (ui.log_hdc)  ImGui::Checkbox("Hard Disk HDC (--log-hdc)", ui.log_hdc);
             if (ui.log_vpac) ImGui::Checkbox("CRT9007 VPAC (--log-vpac)", ui.log_vpac);
+        }
+        ImGui::End();
+    }
+
+    // The list of one log tab, following the newest line unless the user has scrolled up
+    template <class Entries>
+    static void draw_log_list(const Entries &entries, const char *empty) {
+        if (ImGui::BeginChild("list", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar)) {
+            if (entries.empty()) ImGui::TextDisabled("%s", empty);
+            const bool at_end = ImGui::GetScrollY() >= ImGui::GetScrollMaxY();
+            ImGuiListClipper clip;
+            clip.Begin(static_cast<int>(entries.size()));
+            while (clip.Step()) {
+                for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
+                    ImGui::TextUnformatted(LogBuffer::text(entries[static_cast<size_t>(i)]).c_str());
+                }
+            }
+            if (at_end) ImGui::SetScrollHereY(1.0f);
+        }
+        ImGui::EndChild();
+    }
+
+    template <class Entries>
+    static void draw_log_buttons(Entries &entries) {
+        if (ImGui::Button("Copy All")) {
+            std::string all;
+            for (const auto &e : entries) all += LogBuffer::text(e) + "\n";
+            ImGui::SetClipboardText(all.c_str());
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Clear")) entries.clear();
+    }
+
+    void draw_log_window(UiState &ui) {
+        ImGui::SetNextWindowSize(ImVec2(620.0f, 320.0f), ImGuiCond_FirstUseEver);
+        const bool open = ImGui::Begin("Serial & I/O Log", &show_log_win_);
+        record_current_window_rect();
+        if (open && ImGui::BeginTabBar("tabs")) {
+            LogBuffer &log = ui.log;
+            if (ImGui::BeginTabItem("Serial")) {
+                draw_log_buttons(log.serial);
+                draw_log_list(log.serial, "Nothing sent or received on the serial port yet");
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("I/O Ports")) {
+                ImGui::Checkbox("Floppy", &log.show_fdc);
+                ImGui::SameLine();
+                ImGui::Checkbox("Hard disk", &log.show_hdc);
+                ImGui::SameLine();
+                ImGui::Checkbox("Video", &log.show_vpac);
+                ImGui::SameLine();
+                ImGui::Checkbox("All ports", &log.show_all);
+                ImGui::SameLine();
+                draw_log_buttons(log.io);
+                draw_log_list(log.io, "No access to these ports since this window was opened");
+                ImGui::EndTabItem();
+            }
+            ImGui::EndTabBar();
         }
         ImGui::End();
     }
@@ -560,11 +754,14 @@ private:
     bool show_drives_win_   = false;
     bool show_hardware_win_ = false;
     bool show_controls_win_ = false;
+    bool show_log_win_      = false;
 
     char mount_buf_[2][512] = {{0}, {0}};
     bool mount_ro_[2] = {false, false};
     char hd_buf_[2][512] = {{0}, {0}};
     bool hd_ro_[2] = {false, false};
+    int  new_hd_size_ = 1; // 10 MB
+    char new_hd_buf_[512] = "hd10m.img";
 };
 
 } // namespace tandy2k_imgui
