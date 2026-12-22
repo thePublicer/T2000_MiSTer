@@ -109,7 +109,7 @@ Tested in Verilator (`Vtandy2k_sim --headless`, Rev 2 BIOS, 256 KB RAM) using `D
 
 ### Passing / Working
 - [x] `PVER.EXE`: Reports `New style processor being used`.
-- [x] `PITT.OBJ` (8253-5 PIT Test v.09, Auto Mode): Program Test passed (`COUNTER_0` LSB/MSB, `COUNTER_1` LSB/MSB, `COUNTER_2` LSB; MSB not used). Output Test generated `COUNTER_0` sound bursts (`COUNTER_1` failed as expected without an external DB-25 loopback jumper on pins 2-3, 4-5, 6-8-20).
+- [x] `PITT.OBJ` (8253-5 PIT Test v.09, Auto Mode): Program Test passed (`COUNTER_0` LSB/MSB, `COUNTER_1` LSB/MSB, `COUNTER_2` LSB; MSB not used). Output Test generated `COUNTER_0` sound bursts and, at real CPU speed with `--serial-loopback`, passed `COUNTER_1` (`OUTPUT GENERATED`, `OUTPUT RECEIVED`).
 - [x] `HIRES.EXE` (v2.02.00): Detected board (`Revport is 02`), `A - Color Bars` rendered 8-color 640×400 vertical bars with live palette rotation across all 3 planes, and `B - Memory Test` (`A` all planes, `S` short modified-address test) ran cleanly with no errors reported.
 - [x] `V9007.OBJ` (CRT9007 Video Test V2.0, Auto Mode): Passed Full Screen, Character Font Memory Test, Alpha/Numeric Characters Test, and switched cleanly to **800×400** 10-dot/char mode with reverse video.
 - [x] `DIAG2000.OBJ` (I/O Test Program Rev F1.0a): Interrupt Test passed FDC stage (`FDC int. test in progress...: good .`); Port R/W Test (`P → A`) passed `ICC0 (8259) FF/FF Good`, `ICC1 (8259) FF/FF Good`, `PIT (8253) FF/FF Good`, and `PIO (8255) Outputting to Port-A = 55`.
@@ -119,7 +119,14 @@ Tested in Verilator (`Vtandy2k_sim --headless`, Rev 2 BIOS, 256 KB RAM) using `D
 - [x] `MEMTST.EXE` (v1.1): Passed Character Generator RAM (`F800`), reported BIOS ROM checksums (`Even = 4A00`, `Odd = 4600`), `<F3>` detected `256 KB` RAM + Hi-Res VRAM (`GRA`), and `<F1>` Checkerboard passed System RAM + Hi-Res VRAM Banks 0–2 with 0 errors. *(Note: no RTL bug — launching via `AUTOEXEC.BAT` with zero prior keystrokes leaves PPI Port C `0x0054 = 0x01` (`LPINEN`) from `IO.SYS`'s boot printer probe (`0x3db5`), matching real hardware; any prior keystroke triggers `IO.SYS`'s keyboard ISR (`0x0df6`) to set `0x0054 = 0x03` (`KBDINEN`).)*
 
 ### Open Issues / Follow-Ups Discovered
-- [ ] **Complete interactive diagnostic passes**: Run full `DIAG2000.OBJ` keyboard/memory/beeper tests, `JHDSYS.EXE`/`HDDIAG.EXE` sector read/write tests, and `PITT.OBJ` Output Test with simulated RS-232 loopback.
+- [x] **Interactive diagnostic passes**: run at 256 KB with MS-DOS 2.11.02. `DIAG2000.OBJ` and `PITT.OBJ` are raw images that copy themselves over DOS, so start them as Tandy's menu does, with `DEBUG DIAG2000.OBJ <GEE.TXT`. Renamed to `.COM`, they run with interrupts on and crash when a clock tick lands in the copy.
+  - `DIAG2000.OBJ` keyboard: every key shows in its place, and CAPS and NUM LOCK show as on. Keyboard interrupts give the right press and release codes; the floppy interrupt is `good`.
+  - `DIAG2000.OBJ` memory: 2 passes of the data test, and part of a pass of the long and short address tests, with 0 errors.
+  - `DIAG2000.OBJ` beeper: both rising tone sweeps play (from the 8253 and direct from the CPU).
+  - `DIAG2000.OBJ` floppy formatted all of a blank 720 KB disk, wrote 38 of its 80 cylinders, and the read test verified the first cylinders, with 0 errors. Printer: the character pattern arrived complete.
+  - `DIAG2000.OBJ` RS-232, at real CPU speed (`PACING=1`; the unpaced simulator runs out the program's wait loops): polling passed all 256 characters at 300 to 9600 baud. Interrupt mode stops with `DSR line is not ready` when all of the plug it asks for is fitted: the program leaves DTR off after the line test passes and then checks DSR. With pin 22 left open the line test reports RI, DTR stays on, and interrupt mode works at 1200 baud.
+  - `HDDIAG.EXE` (10 MB): format, and the sequential, slew and random reads and writes, 0 errors. `JHDSYS.EXE`: format, seek, read, continuous read and continuous write & read, all with status `50`. Each ran for part of the disk only.
+  - `--serial-loopback` had DCD on RTS and RI open. It is now the plug the programs ask for: pins 2-3, 4-5 and 6-8-20-22. `--keys` also takes `rshift`, `kp0` to `kp9` and `kpdot`.
 - [x] **I/O port logging**: `--log-io` shows the exact byte port (odd ports included), 2-digit byte or 4-digit word data, the real data of port reads, and the port address of DMA cycles.
 
 ## 8. Software Compatibility Findings

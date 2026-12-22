@@ -631,6 +631,7 @@ bool lookup_ps2_token(const std::string &raw, bool &ext, uint8_t &sc, bool &need
     if (low == "ctrl")       { sc = 0x14; return true; }
     if (low == "alt")        { sc = 0x11; return true; }
     if (low == "shift")      { sc = 0x12; return true; }
+    if (low == "rshift")     { sc = 0x59; return true; }
     if (low == "hold")       { sc = 0x7E; return true; }
     if (low == "print")      { ext = true; sc = 0x7C; return true; }
     if (low == "kpplus")     { sc = 0x79; return true; }
@@ -638,6 +639,12 @@ bool lookup_ps2_token(const std::string &raw, bool &ext, uint8_t &sc, bool &need
     if (low == "kpstar")     { sc = 0x7C; return true; }
     if (low == "kpslash")    { ext = true; sc = 0x4A; return true; }
     if (low == "kpenter")    { ext = true; sc = 0x5A; return true; }
+    if (low == "kpdot")      { sc = 0x71; return true; }
+    if (low.size() == 3 && low.compare(0, 2, "kp") == 0 && low[2] >= '0' && low[2] <= '9') {
+        static const uint8_t kp[10] = {0x70, 0x69, 0x72, 0x7A, 0x6B, 0x73, 0x74, 0x6C, 0x75, 0x7D};
+        sc = kp[low[2] - '0'];
+        return true;
+    }
     if (low == "break")      { ext = true; sc = 0x77; return true; }
     if (low == "up")         { ext = true; sc = 0x75; return true; }
     if (low == "down")       { ext = true; sc = 0x72; return true; }
@@ -775,7 +782,7 @@ void print_usage(const char *prog) {
         << "  --no-hdc                  Disable Tandy 2000HD WD1010 HDC\n"
         << "  --no-hires                Remove the Hi-Res graphics board\n"
         << "  --real-floppy             Floppy drives at the speed of real ones\n"
-        << "  --serial-loopback         Loopback plug on the serial port (TXD-RXD, RTS-CTS-DCD, DTR-DSR)\n\n"
+        << "  --serial-loopback         Loopback plug on the serial port (DB-25 pins 2-3, 4-5 and 6-8-20-22)\n\n"
         << "Display & Audio:\n"
         << "  --gui                     Run with SDL2 GUI (default when compiled with SDL2)\n"
         << "  --headless                Run without SDL2 window or audio\n"
@@ -1116,8 +1123,7 @@ int main(int argc, char **argv) {
         if (serial_loopback) {
             dut->uart_rxd   = dut->uart_txd;
             dut->uart_cts_n = dut->uart_rts_n;
-            dut->uart_dcd   = dut->uart_rts_n;
-            dut->uart_dsr_n = dut->uart_dtr_n;
+            dut->uart_dsr_n = dut->uart_dcd = dut->uart_ri = dut->uart_dtr_n;
         }
         dut->clk_sys = 0;
         dut->eval();

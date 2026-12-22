@@ -1261,7 +1261,8 @@ static std::vector<uint8_t> build_hd_geo_bios() {
 
 // Test 30: serial port with a loopback plug, driven as IO.SYS does it: for each character switch TxEN on, wait for
 // the interrupt request, write the byte, switch TxEN off. For each setting (8253 divisor, 8251A mode) the reports are:
-// status and port 0x0000 bits 1:0 with DTR and RTS off, the same with them on, then each character read back.
+// status and port 0x0000 bits 1:0 with DTR and RTS off, with RTS on and with both on, then each character read back.
+// The plug is the one Tandy's diagnostics ask for: DB-25 pins 2-3, 4-5 and 6-8-20-22.
 struct SerialCase { uint16_t divisor; uint8_t mode; };
 static const std::vector<SerialCase> serial_cases = {
     {13, 0x4E},     // 9600 baud, 8 data bits, no parity, 1 stop bit
@@ -1294,6 +1295,7 @@ static std::vector<uint8_t> build_serial_bios() {
         for (uint8_t v : {0x00, 0x00, 0x00, 0x40}) out8(0x0012, v);
         out8(0x0012, c.mode);
         out8(0x0012, 0x14); report(0x0012, 0xFF); report(0x0000, 0x03);
+        out8(0x0012, 0x34); report(0x0012, 0xFF); report(0x0000, 0x03);
         out8(0x0012, 0x36); report(0x0012, 0xFF); report(0x0000, 0x03);
         for (uint8_t v : serial_text) {
             out8(0x0012, 0x27); wait_irq();                     // TxRDY
@@ -2830,8 +2832,7 @@ int main(int argc, char** argv) {
         for (int cyc = 0; cyc < 200000000 && !done; cyc++) {
             dut->uart_rxd   = dut->uart_txd;
             dut->uart_cts_n = dut->uart_rts_n;
-            dut->uart_dcd   = dut->uart_rts_n;
-            dut->uart_dsr_n = dut->uart_dtr_n;
+            dut->uart_dsr_n = dut->uart_dcd = dut->uart_ri = dut->uart_dtr_n;
             tick();
             if (bool(dut->uart_txd) != line) { line = dut->uart_txd; edges[cur].push_back(cyc); }
             if (!dut->dbg_io_wr) continue;
@@ -2840,27 +2841,27 @@ int main(int argc, char** argv) {
             if (port == 0x0352) cur = std::min<size_t>(dut->dbg_bus_data & 0xFF, serial_cases.size() - 1);
             if (port == 0x0370) done = true;
         }
-        dut->uart_rxd = 1; dut->uart_cts_n = 0; dut->uart_dcd = 0; dut->uart_dsr_n = 0;
-        const bool ok = done && got.size() == 10 * serial_cases.size();
-        got.resize(10 * serial_cases.size(), 0xEE);
+        dut->uart_rxd = 1; dut->uart_cts_n = 0; dut->uart_dcd = 0; dut->uart_dsr_n = 0; dut->uart_ri = 1;
+        const bool ok = done && got.size() == 12 * serial_cases.size();
+        got.resize(12 * serial_cases.size(), 0xEE);
         bool lines_ok = ok;
         for (size_t n = 0; n < serial_cases.size(); n++) {
             const SerialCase& c = serial_cases[n];
-            const uint8_t* g = &got[10 * n];
-            const uint8_t want_lines[4] = {0x05, 0x03, 0x85, 0x01}; // DSR; RI* off, DCD*
-            if (!std::equal(want_lines, want_lines + 4, g)) lines_ok = false;
+            const uint8_t* g = &got[12 * n];
+            const uint8_t want_lines[6] = {0x05, 0x03, 0x05, 0x03, 0x85, 0x00}; // Status with DSR; DCD* and RI*
+            if (!std::equal(want_lines, want_lines + 6, g)) lines_ok = false;
             bool data_ok = ok;
-            for (int i = 0; i < 3; i++) if (g[4 + 2 * i] != 0x02 || g[5 + 2 * i] != serial_text[i]) data_ok = false;
+            for (int i = 0; i < 3; i++) if (g[6 + 2 * i] != 0x02 || g[7 + 2 * i] != serial_text[i]) data_ok = false;
             const int baud = 2000000 / c.divisor / ((c.mode & 3) == 1 ? 1 : 16);
             const std::string name = "Serial loopback, " + std::to_string(baud) + " baud";
-            check((name + " data").c_str(), data_ok, g[5], serial_text[0]);
+            check((name + " data").c_str(), data_ok, g[7], serial_text[0]);
             // 55h changes the line at every bit: its first 7 data bits span exactly 7 bit times
             const int bit = 28 * c.divisor * ((c.mode & 3) == 1 ? 1 : 16);
             const int span = edges[n].size() > 8 ? edges[n][7] - edges[n][0] : 0;
             check((name + " bit time").c_str(), span == 7 * bit, span / 7, bit);
-            if (!data_ok) { for (int i = 0; i < 10; i++) printf(" %02X", g[i]); printf("\n"); }
+            if (!data_ok) { for (int i = 0; i < 12; i++) printf(" %02X", g[i]); printf("\n"); }
         }
-        check("Serial DTR-DSR and RTS-CTS-DCD", lines_ok, got[0], 0x05);
+        check("Serial DTR to DSR, DCD and RI", lines_ok, got[0], 0x05);
     }
 
     // Test 29: mouse reports and button interrupts
