@@ -368,6 +368,19 @@ module i8272_fdc #(
         return 1'b0;
     endfunction
 
+    // FORMAT TRACK: the sector ID must exist in the image and belong to the track under the head
+    wire fmt_fits = is_sec_valid(cur_c, cur_h, cur_r,
+                                 cur_us[0] ? drv_cyls[1]       : drv_cyls[0],
+                                 cur_us[0] ? drv_heads[1]      : drv_heads[0],
+                                 cur_us[0] ? drv_spt[1]        : drv_spt[0],
+                                 cur_us[0] ? drv_trk0_spt10[1] : drv_trk0_spt10[0],
+                                 cur_us[0] ? drv_trk40_key[1]  : drv_trk40_key[0],
+                                 cur_us[0] ? drv_fs2k[1]       : drv_fs2k[0]) &&
+                    (cur_h == {7'd0, cur_hd}) &&
+                    ((cur_c == pcn[cur_us]) ||
+                     (((cur_us[0] ? drv_cyls[1] : drv_cyls[0]) == 8'd40) && !pcn[cur_us][0] &&
+                      ({1'b0, pcn[cur_us][7:1]} == cur_c)));
+
     // Compute LBA = ((C * heads + H) * spt) + sec_ofs [+ 1 for tracks > 0 when T0 has 10 sectors]
     // On Mindset Vyper (t0_s10=1), Track 0 sectors are numbered 1..9, 12 (0x0C) so R=12 maps to LBA 9.
     // On Mindset Odesta Chess 7.0 (160 KB 40x1x8), Track 0 high-bit IDs (0x82..0x83) map to LBAs 1..2.
@@ -1306,9 +1319,15 @@ module i8272_fdc #(
                 end
 
                 ST_FMT_FILL: begin
-                    if (byte_idx == 10'd511)
-                        state <= ST_SD_WR_REQ;
-                    else
+                    if (byte_idx == 10'd511) begin
+                        if (fmt_fits) begin
+                            state <= ST_SD_WR_REQ;
+                        end else begin
+                            // The image has no place for this sector: go on without writing it
+                            sd_ack_seen <= 1'b1;
+                            state       <= ST_SD_WR_WAIT;
+                        end
+                    end else
                         byte_idx <= byte_idx + 10'd1;
                 end
 

@@ -30,6 +30,7 @@
 //       The CM-1 and VM-1 pictures for each setting of the graphics/text and VIDOUTS switches
 //   24. Mounted floppies, write protection and geometry survive a ROM download and a reset
 //       An empty floppy drive answers every command with Not Ready
+//   27. Floppy format and write: data, sector order, IDs that do not fit the disk, write protection
 //   26. WD1010 DMA and multi-sector reads and writes: data, registers, end of track, interrupts and BUSY
 //
 //  The ROM reports through debug ports 0x034C-0x037E (unused PCS6* range, so they never time out)
@@ -1019,6 +1020,88 @@ static std::vector<uint8_t> build_empty_drive_bios() {
         mov_dx_imm(rom, pc, 0x035C); out_dx_al(rom, pc);
         fdc_recv(rom, pc);
     }
+    hlt(rom, pc);
+    size_t rv = 0x1FF0;
+    emit8(rom, rv, 0xEA); emit16(rom, rv, 0x0000); emit16(rom, rv, 0xFE00);
+    return rom;
+}
+
+// Test 27: floppy FORMAT TRACK and WRITE DATA by DMA on drive B (720 KB). Port 0x0352 has the bench
+// write-protect the disk. Each command reports its 7 result bytes to 0x0354.
+struct FlopCase {
+    const char* name;
+    uint8_t seek;                                   // Physical cylinder
+    std::vector<uint8_t> cmd;
+    std::vector<uint8_t> ids;                       // FORMAT: sector numbers in physical order. Empty = WRITE
+    uint8_t id_c, id_h;
+    uint16_t bytes;                                 // WRITE: length, ended by terminal count
+    std::vector<uint8_t> want;                      // ST0, ST1, ST2
+    std::vector<int> lbas;                          // Sectors that must be written, in order
+};
+static const std::vector<FlopCase>& flop_cases() {
+    static const std::vector<FlopCase> cases = {
+        {"Floppy format, interleaved track", 5, {0x4D, 0x05, 0x02, 0x09, 0x54, 0xF6}, {1, 6, 2, 7, 3, 8, 4, 9, 5}, 5, 1, 0,
+         {0x05, 0x00, 0x00}, {99, 104, 100, 105, 101, 106, 102, 107, 103}},
+        {"Floppy format, sector 10 of 9",    5, {0x4D, 0x01, 0x02, 0x0A, 0x54, 0xF6}, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, 5, 0, 0,
+         {0x01, 0x00, 0x00}, {90, 91, 92, 93, 94, 95, 96, 97, 98}},
+        {"Floppy format past the last track", 80, {0x4D, 0x01, 0x02, 0x09, 0x54, 0xF6}, {1, 2, 3, 4, 5, 6, 7, 8, 9}, 80, 0, 0,
+         {0x01, 0x00, 0x00}, {}},
+        {"Floppy write, 1 sector",           0, {0x45, 0x01, 0x00, 0x00, 0x01, 0x02, 0x09, 0x1B, 0xFF}, {}, 0, 0, 512,
+         {0x01, 0x00, 0x00}, {0}},
+        {"Floppy write, both sides",         79, {0xC5, 0x01, 0x4F, 0x00, 0x08, 0x02, 0x09, 0x1B, 0xFF}, {}, 0, 0, 2048,
+         {0x01, 0x00, 0x00}, {1429, 1430, 1431, 1432}},
+        {"Floppy write, disk protected",     0, {0x45, 0x01, 0x00, 0x00, 0x01, 0x02, 0x09, 0x1B, 0xFF}, {}, 0, 0, 0,
+         {0x41, 0x02, 0x00}, {}},
+        {"Floppy format, disk protected",    0, {0x4D, 0x01, 0x02, 0x09, 0x54, 0xF6}, {}, 0, 0, 0,
+         {0x41, 0x02, 0x00}, {}},
+    };
+    return cases;
+}
+
+static uint8_t flop_data(int i) { const int v = (i * 29) & 0xFFFF; return static_cast<uint8_t>(v + (v >> 8)); }
+
+static std::vector<uint8_t> build_flop_wr_bios() {
+    std::vector<uint8_t> rom(8192, 0xFF);
+    size_t pc = 0;
+    auto bytes = [&](std::initializer_list<uint8_t> v) { for (uint8_t b : v) emit8(rom, pc, b); };
+    auto out16 = [&](uint16_t port, uint16_t v) { mov_dx_imm(rom, pc, port); mov_ax_imm(rom, pc, v); out_dx_ax(rom, pc); };
+    auto pause = [&]() { mov_cx_imm(rom, pc, 3000); bytes({0xE2, 0xFE}); }; // loop $
+    cli(rom, pc);
+    mov_ax_imm(rom, pc, 0x0020); out_imm_al(rom, pc, 0x00); // FDCRESET* high
+    pause();
+    for (int i = 0; i < 4; i++) { fdc_send(rom, pc, 0x08); fdc_recv(rom, pc); fdc_recv(rom, pc); }
+    for (uint8_t v : {0x03, 0xE0, 0x8C}) fdc_send(rom, pc, v);
+    mov_ax_imm(rom, pc, 0x1000); mov_es_ax(rom, pc); mov_ds_ax(rom, pc);
+    bytes({0x31, 0xFF}); mov_cx_imm(rom, pc, 2048);         // xor di, di
+    const size_t fill = pc;
+    bytes({0x8B, 0xC7, 0x6B, 0xC0, 0x1D, 0x02, 0xC4, 0xAA}); // mov ax, di; imul ax, 29; add al, ah; stosb
+    bytes({0xE2, static_cast<uint8_t>(fill - (pc + 2))});   // loop fill
+    mov_ax_imm(rom, pc, 0x0001); out_imm_al(rom, pc, 0x02); // DMA mux: channel 0 to DRQ0
+    for (const FlopCase& c : flop_cases()) {
+        if (c.want[0] == 0x41 && c.bytes == 0) out16(0x0352, 1);
+        for (uint8_t v : {uint8_t(0x0F), uint8_t(0x01), c.seek}) fdc_send(rom, pc, v);
+        pause();
+        fdc_send(rom, pc, 0x08); fdc_recv(rom, pc); fdc_recv(rom, pc);
+        for (size_t i = 0; i < c.ids.size(); i++) {
+            mov_ax_imm(rom, pc, c.id_h << 8 | c.id_c); mov_mem_ax(rom, pc, 0x0800 + i * 4);
+            mov_ax_imm(rom, pc, 0x0200 | c.ids[i]);    mov_mem_ax(rom, pc, 0x0802 + i * 4);
+        }
+        const uint16_t len = c.ids.empty() ? c.bytes : static_cast<uint16_t>(c.ids.size() * 4);
+        out16(0xFFC0, c.ids.empty() ? 0x0000 : 0x0800); out16(0xFFC2, 0x0001);
+        out16(0xFFC4, 0x0080); out16(0xFFC6, 0x0000);
+        out16(0xFFC8, len);
+        out16(0xFFCA, len ? 0x16A6 : 0x0004);               // Memory to port, bytes, stop at terminal count
+        for (uint8_t v : c.cmd) fdc_send(rom, pc, v);
+        if (c.bytes) {                                      // Wait for the DMA to end, then strobe FLDTC*
+            const size_t poll = pc;
+            mov_dx_imm(rom, pc, 0xFFC8);
+            bytes({0xED, 0x85, 0xC0});                      // in ax, dx; test ax, ax
+            bytes({0x75, static_cast<uint8_t>(poll - (pc + 2))}); // jnz poll
+            in_al_imm(rom, pc, 0x04);
+        }
+        for (int i = 0; i < 7; i++) { fdc_recv(rom, pc); mov_dx_imm(rom, pc, 0x0354); out_dx_al(rom, pc); }
+    }
+    report_checkpoint(rom, pc, 1);
     hlt(rom, pc);
     size_t rv = 0x1FF0;
     emit8(rom, rv, 0xEA); emit16(rom, rv, 0x0000); emit16(rom, rv, 0xFE00);
@@ -2337,6 +2420,73 @@ int main(int argc, char** argv) {
         seq("HDC write of 2 sectors stays busy",  20, {0x00, 0xD8, 0x00, 0xD8, 0x40, 0x50});
     }
 
+    // Test 27: floppy format and write
+    {
+        std::vector<uint8_t> got;
+        std::vector<std::pair<int, std::vector<uint8_t>>> writes;
+        std::vector<size_t> first;                          // Number of writes before each command's result
+        int  idx = -1;
+        bool sample = false, done = false;
+        auto mount_rw = [&](bool ro) {
+            dut->img_size     = 737280;
+            dut->img_readonly = ro;
+            dut->img_mounted  = 0x2;
+            tick();
+            dut->img_mounted  = 0;
+            tick();
+        };
+        mount_rw(false);
+        download(build_flop_wr_bios());
+        for (int cyc = 0; cyc < 30000000 && !done; cyc++) {
+            tick();
+            if (dut->dbg_io_wr) {
+                const uint32_t port = dut->dbg_bus_addr & 0xFFFF;
+                if (port == 0x0354) {
+                    if (got.size() % 7 == 0) first.push_back(writes.size());
+                    got.push_back(dut->dbg_bus_data & 0xFF);
+                }
+                if (port == 0x0352) mount_rw(true);
+                if (port == 0x0370) done = true;
+            }
+            if (idx < 0) {
+                if (!(dut->sd_wr & 0x2)) continue;
+                writes.push_back({static_cast<int>(dut->sd_lba1), {}});
+                idx = 0;
+                sample = false;
+                dut->sd_ack = 0x2;
+            } else if (idx == 512) {
+                dut->sd_ack = 0;
+                idx = -1;
+            } else {
+                dut->sd_buff_addr = idx;
+                if (sample) { writes.back().second.push_back(dut->sd_buff_din1); idx++; }
+                sample = !sample;
+            }
+        }
+        const auto& cases = flop_cases();
+        const bool ok = done && got.size() == cases.size() * 7;
+        got.resize(cases.size() * 7, 0xEE);
+        first.resize(cases.size(), 0);
+        size_t from = 0;
+        for (size_t i = 0; i < cases.size(); i++) {
+            const FlopCase& c = cases[i];
+            const uint8_t* g = &got[i * 7];
+            bool good = ok && std::equal(c.want.begin(), c.want.end(), g) && first[i] - from == c.lbas.size();
+            for (size_t w = from; good && w < first[i]; w++) {
+                good = writes[w].first == c.lbas[w - from] && writes[w].second.size() == 512;
+                for (int b = 0; good && b < 512; b++)
+                    good = writes[w].second[b] == (c.ids.empty() ? flop_data((w - from) * 512 + b) : 0xF6);
+            }
+            check(c.name, good, g[0] << 8 | g[1], c.want[0] << 8 | c.want[1]);
+            if (!good) {
+                printf("    ST2 %02X, sectors written:", g[2]);
+                for (size_t w = from; w < first[i]; w++) printf(" %d", writes[w].first);
+                printf("\n");
+            }
+            from = first[i];
+        }
+    }
+
     // Test 25: CRT9007 addressing modes and sequential breaks
     {
         uint8_t shown[ADDR_CASE_COUNT + 2][25][2] = {};
@@ -2484,7 +2634,7 @@ int main(int argc, char** argv) {
 
     delete dut;
     if (fails == 0) {
-        printf("\nALL 190 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 197 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);
