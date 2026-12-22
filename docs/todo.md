@@ -15,7 +15,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 - [x] `rtl/tandy2k_kbd.sv`: PS/2 Set-2 → Tandy 2000 HLE scancode translator (`PIC1 IR0`).
 - [x] `rtl/tandy2k_clkmouse.sv`: SAB3019-compatible 4-register BCD RTC (Month/Date/Hours/Minutes with full rollover and masked readback, synced from MiSTer `RTC`) + 3-button PS/2 mouse adapter (`0x02FC-0x02FF`, `PIC1 IR2`).
 - [x] `rtl/tandy2k_ddram.sv`: Configurable 128 KB–896 KB system RAM in MiSTer DDR3.
-- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 197/197 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
+- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 200/200 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
 
 ## 2. MiSTer FPGA Build & Hardware Verification
 
@@ -50,10 +50,13 @@ Living checklist of completed baseline features and planned work across FPGA har
 - [x] WD1010 DMA channel 3 (`hdc_bdrq` → `busdmarq[3]`) and multi-sector reads/writes, checked against the WD1010 data sheet and MAME: data, registers, interrupts and `BUSY`. Fixed: a multi-sector command advances only the sector number, so it ends with ID not found after sector 17 instead of moving to the next head or cylinder (a Sector Count of 0 is 256); reads with command bit 3 set interrupt after the last byte instead of at `DRQ`; writes and formats stay `BUSY` until they end; sector numbers outside 1-17 are not found. MS-DOS 2.11 and the boot ROM use single-sector programmed I/O only.
 - [x] Second hard disk (Drive 1, `SDH=0x28`): OSD `Mount Hard Disk D:` / simulator `--hdd2`, with its own geometry and write-protect. `HFORMAT D:` and file copies verified in MS-DOS 2.11. 20 MB images need `HFORMAT C:/P` with 615 cylinders (full size verified in 2.11.02 and 2.11.03); plain `HFORMAT` always formats 10 MB. The ~41M-cycle `0x027E` poll when only Drive 0 is mounted is `IO.SYS`'s own timeout (16 x 65,536 polls for `DRDY`+`SC`), so it is left as is.
 - [ ] Evaluate support for additional WD1010 drive geometries beyond 10 MB (`306 × 4 × 17`) and 20 MB (`615 × 4 × 17`).
-- [x] Floppy write and format on 720 KB raw `.img` disks, with write-back to the host file, in MS-DOS 2.11.02: `FORMAT B:/S`, `DISKCOPY`, `COMPDUPE/D` onto a blank disk (both copies identical to the source), `COPY *.*`, `DEL` and `CHKDSK`. Fixed: `FORMAT TRACK` did not check the sector IDs against the disk, so a tenth sector on a 9-sector track overwrote the next track and a track past the last one was written beyond the end of the image. Such sectors are now skipped. The DOS runs above were made before this fix; the regression tests cover it.
+- [x] Floppy write and format on 720 KB raw `.img` disks, with write-back to the host file, in MS-DOS 2.11.02: `FORMAT B:/S`, `DISKCOPY`, `COMPDUPE/D` onto a blank disk (both copies identical to the source), `COPY *.*`, `DEL` and `CHKDSK`. Fixed: `FORMAT TRACK` did not check the sector IDs against the disk, so a tenth sector on a 9-sector track overwrote the next track and a track past the last one was written beyond the end of the image. Such sectors are now skipped. `FORMAT B:/S` was repeated with the fix and is still correct; the other DOS runs above were made before it.
   - `.IMD` files are always read-only in the simulator, so originals are never overwritten. Use a raw `.img` to keep changes.
   - Writing to a protected disk shows "Disk error", not "Write protect error". The core reports write protect correctly (ST3 and ST1); the message appears to come from the error handling in Tandy's `IO.SYS`.
-- [ ] Floppy checks not run yet: DOS `FORMAT` with the sector ID check in place, booting from a disk made by `FORMAT /S` or `DISKCOPY`, and formatting a 360 KB image.
+- [x] 360 KB floppy format: DOS `FORMAT` only makes 720 KB disks; `PCMAKER B:` makes 40-track ones, stepping the 80-track drive twice per track. On a blank 360 KB (368,640 byte) `.img` it formats all 40 tracks without errors, and a file copied to the disk reads back identical from the image. `PCMAKER` writes no boot sector.
+  - Use a 360 KB image with `PCMAKER`. On a 720 KB image it reports success, but only track 0 is written, because the other tracks do not line up with that image's layout.
+- [ ] Boot from a floppy made by `FORMAT /S` or `DISKCOPY`.
+- [ ] `READ ID` on a 40-track disk returns the drive's cylinder (2 at the second track), where a real 80-track drive would read ID 1. DOS then steps once per track, which the core also accepts, so disks work.
 
 ## 5. Peripherals & System Accuracy
 

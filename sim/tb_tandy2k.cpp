@@ -1026,8 +1026,8 @@ static std::vector<uint8_t> build_empty_drive_bios() {
     return rom;
 }
 
-// Test 27: floppy FORMAT TRACK and WRITE DATA by DMA on drive B (720 KB). Port 0x0352 has the bench
-// write-protect the disk. Each command reports its 7 result bytes to 0x0354.
+// Test 27: floppy FORMAT TRACK and WRITE DATA by DMA on drive B. Port 0x0352 has the bench change
+// the disk: 1 = write-protected 720 KB, 2 = 360 KB (40 tracks, so the 80-track drive steps twice per track). Each command reports its 7 result bytes to 0x0354.
 struct FlopCase {
     const char* name;
     uint8_t seek;                                   // Physical cylinder
@@ -1037,6 +1037,7 @@ struct FlopCase {
     uint16_t bytes;                                 // WRITE: length, ended by terminal count
     std::vector<uint8_t> want;                      // ST0, ST1, ST2
     std::vector<int> lbas;                          // Sectors that must be written, in order
+    uint8_t disk = 0;                               // Disk to mount first (port 0x0352), 0 = keep
 };
 static const std::vector<FlopCase>& flop_cases() {
     static const std::vector<FlopCase> cases = {
@@ -1051,9 +1052,15 @@ static const std::vector<FlopCase>& flop_cases() {
         {"Floppy write, both sides",         79, {0xC5, 0x01, 0x4F, 0x00, 0x08, 0x02, 0x09, 0x1B, 0xFF}, {}, 0, 0, 2048,
          {0x01, 0x00, 0x00}, {1429, 1430, 1431, 1432}},
         {"Floppy write, disk protected",     0, {0x45, 0x01, 0x00, 0x00, 0x01, 0x02, 0x09, 0x1B, 0xFF}, {}, 0, 0, 0,
-         {0x41, 0x02, 0x00}, {}},
+         {0x41, 0x02, 0x00}, {}, 1},
         {"Floppy format, disk protected",    0, {0x4D, 0x01, 0x02, 0x09, 0x54, 0xF6}, {}, 0, 0, 0,
          {0x41, 0x02, 0x00}, {}},
+        {"Floppy format, 360 KB disk",       10, {0x4D, 0x05, 0x02, 0x09, 0x54, 0xF6}, {1, 2, 3, 4, 5, 6, 7, 8, 9}, 5, 1, 0,
+         {0x05, 0x00, 0x00}, {99, 100, 101, 102, 103, 104, 105, 106, 107}, 2},
+        {"Floppy format, 360 KB, track 40",  80, {0x4D, 0x01, 0x02, 0x09, 0x54, 0xF6}, {1, 2, 3, 4, 5, 6, 7, 8, 9}, 40, 0, 0,
+         {0x01, 0x00, 0x00}, {}},
+        {"Floppy write, 360 KB disk",        78, {0xC5, 0x01, 0x27, 0x00, 0x08, 0x02, 0x09, 0x1B, 0xFF}, {}, 0, 0, 2048,
+         {0x01, 0x00, 0x00}, {709, 710, 711, 712}},
     };
     return cases;
 }
@@ -1078,7 +1085,7 @@ static std::vector<uint8_t> build_flop_wr_bios() {
     bytes({0xE2, static_cast<uint8_t>(fill - (pc + 2))});   // loop fill
     mov_ax_imm(rom, pc, 0x0001); out_imm_al(rom, pc, 0x02); // DMA mux: channel 0 to DRQ0
     for (const FlopCase& c : flop_cases()) {
-        if (c.want[0] == 0x41 && c.bytes == 0) out16(0x0352, 1);
+        if (c.disk) out16(0x0352, c.disk);
         for (uint8_t v : {uint8_t(0x0F), uint8_t(0x01), c.seek}) fdc_send(rom, pc, v);
         pause();
         fdc_send(rom, pc, 0x08); fdc_recv(rom, pc); fdc_recv(rom, pc);
@@ -2427,15 +2434,15 @@ int main(int argc, char** argv) {
         std::vector<size_t> first;                          // Number of writes before each command's result
         int  idx = -1;
         bool sample = false, done = false;
-        auto mount_rw = [&](bool ro) {
-            dut->img_size     = 737280;
+        auto mount_b = [&](uint64_t size, bool ro) {
+            dut->img_size     = size;
             dut->img_readonly = ro;
             dut->img_mounted  = 0x2;
             tick();
             dut->img_mounted  = 0;
             tick();
         };
-        mount_rw(false);
+        mount_b(737280, false);
         download(build_flop_wr_bios());
         for (int cyc = 0; cyc < 30000000 && !done; cyc++) {
             tick();
@@ -2445,7 +2452,7 @@ int main(int argc, char** argv) {
                     if (got.size() % 7 == 0) first.push_back(writes.size());
                     got.push_back(dut->dbg_bus_data & 0xFF);
                 }
-                if (port == 0x0352) mount_rw(true);
+                if (port == 0x0352) (dut->dbg_bus_data & 0xFF) == 1 ? mount_b(737280, true) : mount_b(368640, false);
                 if (port == 0x0370) done = true;
             }
             if (idx < 0) {
@@ -2634,7 +2641,7 @@ int main(int argc, char** argv) {
 
     delete dut;
     if (fails == 0) {
-        printf("\nALL 197 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 200 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);
