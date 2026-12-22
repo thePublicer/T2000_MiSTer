@@ -105,6 +105,8 @@ module tandy2k_top #(
     output logic [7:0]  vga_b,
     output logic        vga_hs,
     output logic        vga_vs,
+    output logic        vga_f1,
+    output logic        vga_interlace,
     output logic        vga_hblank,
     output logic        vga_vblank,
     output logic        vga_de,
@@ -852,6 +854,8 @@ module tandy2k_top #(
         .vga_b              (vga_b),
         .vga_hs             (vga_hs),
         .vga_vs             (vga_vs),
+        .vga_f1             (vga_f1),
+        .vga_interlace      (vga_interlace),
         .vga_hblank         (vga_hblank),
         .vga_vblank         (vga_vblank),
         .vga_de             (vga_de)

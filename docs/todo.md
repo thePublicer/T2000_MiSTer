@@ -15,7 +15,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 - [x] `rtl/tandy2k_kbd.sv`: PS/2 Set-2 → Tandy 2000 HLE scancode translator (`PIC1 IR0`).
 - [x] `rtl/tandy2k_clkmouse.sv`: SAB3019-compatible 4-register BCD RTC (Month/Date/Hours/Minutes with full rollover and masked readback, synced from MiSTer `RTC`) + 3-button PS/2 mouse adapter (`0x02FC-0x02FF`, `PIC1 IR2`).
 - [x] `rtl/tandy2k_ddram.sv`: Configurable 128 KB–896 KB system RAM in MiSTer DDR3.
-- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 148/148 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
+- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 157/157 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
 
 ## 2. MiSTer FPGA Build & Hardware Verification
 
@@ -40,7 +40,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 - [x] Implement double-height/double-width rows, smooth scroll (as used by DOS; the flag at `0:048E` turns it on), and the CRT9007 frame timer two data rows before vertical retrace.
 - [x] Take the screen timing from VPAC registers R00h-R09h, between frames. Combinations with no room for blanking or sync are ignored, so that MiSTer always gets a picture. The cursor and blank skew bits (R06h) are assumed to match the hardware delay of two characters, as the boot ROM sets them.
 - [x] Implement page blank (R0Bh bit 6 = 1). It also blanks Hi-Res graphics and stops the board's address counter, as in the schematic.
-- [ ] Implement the interlaced display modes (R0Bh bits 5:4).
+- [x] Implement the interlaced display modes (R0Bh bits 5:4): enhanced (`10`, every line in both fields) and normal (`11`, even and odd lines in separate fields, twice the rows). Vertical sync moves by half a line every other field, and `VGA_F1` tells the MiSTer scaler which field it is. No known Tandy 2000 software uses them. Not covered: an odd number of scan lines per row in normal interlace is rounded up to even.
 - [ ] Verify and implement simultaneous Hi-Res + Text overlay (`vidouts` mixing) against the Tandy 2000 schematics and Technical Reference Manual.
 - [ ] Run compatibility testing with remaining graphical Tandy 2000 software (GW-BASIC graphics, Lotus 1-2-3, Flight Simulator; DeskMate II and Windows 1.01 verified in Section 8).
 

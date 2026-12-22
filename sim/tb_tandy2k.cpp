@@ -1069,7 +1069,8 @@ static std::vector<uint8_t> build_addr_bios() {
 // Test 26: double height/width rows and smooth scroll. Characters and glyphs are pseudo-random, and every pixel
 // is compared with a model of the screen. Row addresses are 27 rows of 80 characters from 1000h, listed
 // in a contiguous row table at 0100h or (from 0200h, attributes included) as a linked list from 2800h.
-// Test 27 uses the same model for programmed screen timing, page blank and Hi-Res graphics.
+// Test 27 uses the same model for programmed screen timing, page blank and Hi-Res graphics, and test 28 for
+// interlaced display.
 struct Timing {                                     // In characters and lines, as the picture should come out
     int chars, cols, hs_lead, hs_width, vs_width, vs_lead, rows, row_lines, lines;
 };
@@ -1079,6 +1080,8 @@ static const Timing TIMINGS[] = {
     {160, 135, 14, 9,  5, 12, 20, 11, 260},
     {106, 110, 16, 8,  8, 32, 25, 16, 440},         // Impossible: no horizontal blanking
     {106, 80,  16, 8,  8, 32, 28, 16, 440},         // Impossible: more text than lines
+    {106, 80,  16, 8,  8, 32, 50, 16, 440},         // Both fields of a normal interlaced picture
+    {106, 80,  16, 8,  8, 32, 40, 10, 300},
 };
 struct RowCase {
     const char* name;
@@ -1118,6 +1121,12 @@ static const RowCase ROW_CASES[] = {
     {"back to 80 x 25",               8, 0x02, 0x8180, 0, 0,           0xFE, 0xFE, 0xFE, 0,  2,  5},
     {"no horizontal blank: ignored",  8, 0x02, 0x8180, 0, 0,           0xFE, 0xFE, 0xFE, 0,  2,  5,  3, 0},
     {"too many rows: ignored",        8, 0x02, 0x8180, 0, 0,           0xFE, 0xFE, 0xFE, 0,  2,  5,  4, 0},
+    // Test 28. R0Bh bits 5:4 = 10: all lines in both fields, 11: even and odd lines in separate fields
+    {"enhanced interlace, 80 x 25",   8, 0x22, 0x8180, 0, 0,           0xFE, 0xFE, 0xFE, 0,  2,  5},
+    {"normal interlace, 80 x 50",     8, 0x32, 0x8180, 0x9000, 0,      25,   0xFE, 0xFE, 0,  30, 5,  5, 5},
+    {"normal interlace, scrolling",   8, 0x32, 0x8180, 0x1000, 0,      25,   3,    20,   6,  20, 7,  5, 5},
+    {"normal interlace, 80 x 40",     8, 0x32, 0x8100, 0x1000, 0,      25,   39,   40,   4,  39, 7,  6, 6},
+    {"back from interlace",           8, 0x02, 0x8180, 0, 0,           0xFE, 0xFE, 0xFE, 0,  2,  5},
 };
 constexpr int ROW_CASE_COUNT = sizeof(ROW_CASES) / sizeof(ROW_CASES[0]);
 constexpr uint8_t ROW_SIZES[4] = {0, 1, 2, 3};      // Attributes of the rows at 0180h and 2800h, repeating
@@ -1219,7 +1228,7 @@ static std::vector<uint8_t> build_row_bios() {
         out8(0x01A0, c.hires ? 0x30 : 0x00);
         report_checkpoint(rom, pc, i + 1);
         next_frame();
-        if (c.timing) { next_frame(); next_frame(); } // Two whole frames, to measure the sync pulses
+        if (c.timing || (c.ctl & 0x20)) { next_frame(); next_frame(); } // Two whole frames, to measure the sync pulses
     }
     report_checkpoint(rom, pc, ROW_CASE_COUNT + 1);
     hlt(rom, pc);
@@ -2085,6 +2094,11 @@ int main(int argc, char** argv) {
         bool in_line = false, hs = false, vs = false;
         Timing seen[ROW_CASE_COUNT + 2] = {}, now = {};  // Horizontal values in pixels
         bool done[ROW_CASE_COUNT + 2] = {}, line_start = false;
+        // Interlaced: each field's picture, and its vertical sync, in pixels
+        struct Field { std::vector<uint8_t> pix; int f1 = -1, lead = 0, period = 0; };
+        std::vector<std::vector<Field>> fields(ROW_CASE_COUNT + 2);
+        int since_vs = 0, period = 0;
+        bool field_open = false;
         int hs_age = 0, vs_age = 0;                 // Pixels and lines since sync began
         dut->hires_board = 1;
         download(build_row_bios());
@@ -2095,6 +2109,18 @@ int main(int argc, char** argv) {
                 if (dut->vga_de && !in_line) line++;
                 in_line = dut->vga_de;
                 hs_age++;
+                since_vs++;
+                if (dut->vga_vs && !vs) { period = since_vs; since_vs = 0; field_open = false; }
+                if (dut->vga_de && cp && dut->vga_interlace) {
+                    if (!field_open) {
+                        fields[cp].emplace_back();
+                        fields[cp].back().f1     = dut->vga_f1;
+                        fields[cp].back().lead   = since_vs;
+                        fields[cp].back().period = period;
+                        field_open = true;
+                    }
+                    fields[cp].back().pix.push_back(dut->vga_g != 0);
+                }
                 if (dut->vga_hs && !hs) { now.chars = hs_age; hs_age = 0; }
                 if (!dut->vga_hs && hs) now.hs_width = hs_age;
                 if (dut->vga_hblank == 0 && line_start) { now.hs_lead = hs_age; vs_age++; }
@@ -2113,6 +2139,7 @@ int main(int argc, char** argv) {
         check("CRT9007 frame timer at line 368", timer_line == 368 || timer_line == 369, timer_line, 368);
         for (int i = 0; i < ROW_CASE_COUNT; i++) {
             const RowCase& c = ROW_CASES[i];
+            if (c.ctl & 0x20) continue;
             const std::vector<uint8_t> want = model_rows(c, mem), &got = shown[i + 1];
             size_t bad = (got.size() == want.size()) ? 0 : want.size(), first = 0;
             for (size_t p = 0; p < want.size() && p < got.size(); p++)
@@ -2125,7 +2152,7 @@ int main(int argc, char** argv) {
         // Video leaves the CRT9212 and CRT9021 two characters after the CRT9007 asks for it
         for (int i = 0; i < ROW_CASE_COUNT; i++) {
             const RowCase& c = ROW_CASES[i];
-            if (!c.timing) continue;
+            if (!c.timing || (c.ctl & 0x20)) continue;
             const Timing& t = TIMINGS[c.shows];
             const Timing& g = seen[i + 1];
             const bool ok = g.chars == t.chars * c.dots && g.hs_width == t.hs_width * c.dots &&
@@ -2136,11 +2163,39 @@ int main(int argc, char** argv) {
                 printf("    line %d, hsync %d lead %d; frame %d, vsync %d lead %d\n", g.chars, g.hs_width, g.hs_lead,
                        g.lines, g.vs_width, g.vs_lead);
         }
+        // Test 28: three fields of each interlaced picture; the first one's sync may be from before
+        for (int i = 0; i < ROW_CASE_COUNT; i++) {
+            const RowCase& c = ROW_CASES[i];
+            if (!(c.ctl & 0x20)) continue;
+            const Timing& t = TIMINGS[c.shows];
+            const std::vector<uint8_t> all = model_rows(c, mem);
+            const std::vector<Field>& f = fields[i + 1];
+            const size_t width = t.cols * c.dots, line = t.chars * c.dots;
+            const bool halves = (c.ctl & 0x10) != 0;
+            size_t bad = 0;
+            bool sync = (f.size() == 3);
+            for (size_t n = 0; n < f.size(); n++) {
+                std::vector<uint8_t> want;
+                for (size_t y = halves ? f[n].f1 : 0; y < all.size() / width; y += halves ? 2 : 1)
+                    want.insert(want.end(), all.begin() + y * width, all.begin() + (y + 1) * width);
+                if (f[n].pix.size() != want.size()) { bad += want.size(); continue; }
+                for (size_t p = 0; p < want.size(); p++) bad += (f[n].pix[p] != want[p]);
+                if (!n) continue;
+                // The odd field starts half a line later after its vertical sync, and is seen lower
+                sync = sync && f[n].f1 != f[n - 1].f1 &&
+                       size_t(f[n].lead) == t.vs_lead * line + (f[n].f1 ? line / 2 : 0);
+                if (n == 2) sync = sync && size_t(f[n].period) == t.lines * line + line / 2;
+            }
+            check((std::string("Fields: ") + c.name).c_str(), f.size() == 3 && !bad, bad, 0);
+            check((std::string("Field sync: ") + c.name).c_str(), sync, f.size(), 3);
+            if (bad || !sync)
+                for (auto& x : f) printf("    field %d, %zu pixels, lead %d, period %d\n", x.f1, x.pix.size(), x.lead, x.period);
+        }
     }
 
     delete dut;
     if (fails == 0) {
-        printf("\nALL 148 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 157 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);

@@ -1158,6 +1158,7 @@ int main(int argc, char **argv) {
     int max_line_w = 0;
     int active_w = 640;
     int active_h = 400;
+    bool interlaced = false;
     bool prev_de = false;
     bool prev_vs = false;
     int frames = 0;
@@ -1598,7 +1599,7 @@ int main(int argc, char **argv) {
             if (vs && !prev_vs) {
                 if (cur_y > 0 || max_line_w > 0) {
                     active_w = std::max(1, std::min(max_line_w, FB_MAX_W));
-                    active_h = std::max(1, std::min(cur_y, FB_MAX_H));
+                    active_h = std::max(1, std::min(interlaced ? cur_y * 2 : cur_y, FB_MAX_H));
                     frames++;
                     if (!screenshot_path.empty() && shot_frame_idx < shot_frames.size() &&
                         frames == shot_frames[shot_frame_idx]) {
@@ -1631,8 +1632,10 @@ int main(int argc, char **argv) {
             }
 
             if (de) {
-                if (cur_x < FB_MAX_W && cur_y < FB_MAX_H) {
-                    size_t idx = (static_cast<size_t>(cur_y) * FB_MAX_W + static_cast<size_t>(cur_x)) * 3;
+                interlaced = (dut->vga_interlace != 0); // The two fields share the frame buffer
+                const int fb_y = interlaced ? cur_y * 2 + (dut->vga_f1 != 0) : cur_y;
+                if (cur_x < FB_MAX_W && fb_y < FB_MAX_H) {
+                    size_t idx = (static_cast<size_t>(fb_y) * FB_MAX_W + static_cast<size_t>(cur_x)) * 3;
                     fb[idx + 0] = dut->vga_r;
                     fb[idx + 1] = dut->vga_g;
                     fb[idx + 2] = dut->vga_b;

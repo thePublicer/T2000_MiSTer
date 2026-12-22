@@ -75,6 +75,8 @@ module tandy2k_video (
     output logic [7:0]  vga_b,
     output logic        vga_hs,
     output logic        vga_vs,
+    output logic        vga_f1,         // Interlaced: this is the odd (lower) field
+    output logic        vga_interlace,
     output logic        vga_hblank,
     output logic        vga_vblank,
     output logic        vga_de
@@ -180,19 +182,25 @@ module tandy2k_video (
         logic [7:0]  last_row;  // R7: data rows - 1
         logic [4:0]  last_sl;   // R8[4:0]: scan lines per data row - 1
         logic [10:0] vis_lines;
-        logic [10:0] lines;     // R8[7:5], R9: lines per frame, blanking included
+        logic [10:0] lines;     // R8[7:5], R9: lines per frame or field, blanking included
+        logic        interlace; // R0Bh[5]: fields half a line apart
+        logic        half_rows; // R0Bh[5:4] = 11: even scan lines in the even field, odd ones in the odd
+                                // field, so a row takes half its lines. 10: every field shows all lines
     } timing_t;
     localparam timing_t TIMING_RESET = '{chars: 8'd106, vis_chars: 8'd80, hs_start: 8'd88, hs_width: 8'd8,
                                          vs_width: 8'd8, vs_start: 11'd408, last_row: 8'd24, last_sl: 5'd15,
-                                         vis_lines: 11'd400, lines: 11'd440};
+                                         vis_lines: 11'd400, lines: 11'd440,
+                                         interlace: 1'b0, half_rows: 1'b0};
     timing_t     reg_tim, nxt_tim, tim;
     logic        reg_tim_ok;
     logic [13:0] reg_vis_lines;
     wire  [8:0]  reg_hs_lead = {1'b0, vpac_regs[2]} + 9'(VIDEO_PIPELINE);
     wire  [10:0] reg_lines   = {vpac_regs[8][7:5], vpac_regs[9]};
+    wire         reg_half    = (vpac_regs[11][5:4] == 2'b11);
+    wire  [4:0]  reg_row_max = reg_half ? {1'b0, vpac_regs[8][4:1]} : vpac_regs[8][4:0]; // Lines per row - 1
 
     always_ff @(posedge clk) begin
-        reg_vis_lines     <= ({6'd0, vpac_regs[7]} + 14'd1) * ({9'd0, vpac_regs[8][4:0]} + 14'd1);
+        reg_vis_lines     <= ({6'd0, vpac_regs[7]} + 14'd1) * ({9'd0, reg_row_max} + 14'd1);
         reg_tim.chars     <= vpac_regs[0];
         reg_tim.vis_chars <= vpac_regs[1] + 8'd1;
         reg_tim.hs_start  <= (reg_hs_lead < {1'b0, vpac_regs[0]}) ? (vpac_regs[0] - reg_hs_lead[7:0]) : 8'd0;
@@ -200,7 +208,9 @@ module tandy2k_video (
         reg_tim.vs_width  <= vpac_regs[4];
         reg_tim.vs_start  <= reg_lines + 11'd1 - {3'd0, vpac_regs[5]};
         reg_tim.last_row  <= vpac_regs[7];
-        reg_tim.last_sl   <= vpac_regs[8][4:0];
+        reg_tim.last_sl   <= {vpac_regs[8][4:1], vpac_regs[8][0] || reg_half}; // Both fields need as many lines
+        reg_tim.interlace <= vpac_regs[11][5];
+        reg_tim.half_rows <= reg_half;
         reg_tim.vis_lines <= reg_vis_lines[10:0];
         reg_tim.lines     <= reg_lines;
         reg_tim_ok        <= (vpac_regs[1] < 8'(MAX_ROW_CHARS)) &&
@@ -370,6 +380,7 @@ module tandy2k_video (
     logic [7:0]  row_idx;           // 0..24
     logic [7:0]  hs_left;           // Characters of horizontal sync still to go
     logic [7:0]  vs_left;           // Lines of vertical sync still to go
+    logic        vs_half;           // This vertical sync begins and ends in the middle of a line
     logic        ctl_blank_mode;    // R0Bh bit 6, taken over in the vertical blank
     logic        page_blank;        // This data row is blanked
     logic [4:0]  row_sl;            // 0..15 (scanline within character row)
@@ -382,7 +393,18 @@ module tandy2k_video (
     // line; the bottom half starts in the middle of the character
     wire [5:0] row_lines = {1'b0, lines_per_row} + 6'd1;
     wire       line_end   = (char_cnt >= tim.chars - 8'd1);
-    wire       frame_end  = (line_cnt >= tim.lines - 11'd1);
+
+    // Interlace: odd_field is the field on the screen or, during vertical blank, the next one. Vertical sync
+    // before the odd field comes half a line early, which puts its lines between those of the even field.
+    // The even field has one more line, so that all vertical syncs are lines + 1/2 apart.
+    wire        half_sync   = tim.interlace && odd_field;
+    wire [10:0] field_lines = tim.lines + {10'd0, half_sync && in_vretrace};
+    wire        frame_end   = (line_cnt >= field_lines - 11'd1);
+    wire        mid_line    = (raw_next_col == {1'b0, tim.chars[7:1]});
+    wire        vs_begin    = half_sync ? (mid_line && (line_cnt == tim.vs_start))
+                                        : (line_end && !frame_end && (line_cnt + 11'd1 == tim.vs_start));
+    assign vga_f1        = tim.interlace && odd_field;
+    assign vga_interlace = tim.interlace;
     logic [4:0] glyph_sl;
     always_comb begin
         case (row_attr)
@@ -395,14 +417,18 @@ module tandy2k_video (
     // Smooth scroll (R0Bh bit 6 = 0): row R11h starts at scan line R17h[6:1] instead of 0, so everything
     // below moves up. Row R12h then shows only the lines that made room for, and the rows after it stay
     // in place. An offset past the end of the row (R17h bit 7) needs single row buffers, not fitted here.
+    timing_t   next_tim;
+    assign     next_tim      = frame_end ? nxt_tim : tim;
     wire [7:0] next_row      = frame_end ? 8'd0 : (row_idx + 8'd1);
     wire       scroll_start  = !ctl_blank_mode && (next_row == vpac_regs[17]) &&
-                               (vpac_regs[23][6:1] <= {1'b0, lines_per_row});
-    wire [4:0] next_row_sl   = scroll_start ? vpac_regs[23][5:1] : 5'd0;
-    wire [4:0] next_scroll   = scroll_start ? next_row_sl :
+                               (vpac_regs[23][6:1] <= {1'b0, next_tim.last_sl});
+    wire [4:0] scroll_reg    = {vpac_regs[23][5:2], vpac_regs[23][1] && !next_tim.half_rows};
+    wire [4:0] next_row_sl   = (scroll_start ? scroll_reg : 5'd0) | {4'd0, next_tim.half_rows && odd_field};
+    wire [4:0] next_scroll   = scroll_start ? scroll_reg :
                                frame_end ? 5'd0 : scroll_ofs;
     wire       scroll_end    = (scroll_ofs != 5'd0) && (row_idx == vpac_regs[18]);
     wire [4:0] row_last_sl   = scroll_end ? (scroll_ofs - 5'd1) : lines_per_row;
+    wire       row_end       = (row_sl[4:1] == row_last_sl[4:1]) && (tim.half_rows || (row_sl[0] == row_last_sl[0]));
 
     // Page blank (R0Bh bit 6 = 1): the screen is blank from row R11h up to, not including, row R12h.
     // R12h = 0 blanks to the end of the screen
@@ -410,7 +436,7 @@ module tandy2k_video (
                                  (page_blank || (next_row == vpac_regs[17]));
 
     // Frame timer: the last data row has been read, two data rows before vertical retrace
-    wire       last_row_read = ({1'b0, line_cnt} + 12'd1 + {5'd0, row_lines, 1'b0}) >= {1'b0, tim.vis_lines};
+    wire       last_row_read = ({1'b0, line_cnt} + 12'd1 + (tim.half_rows ? {6'd0, row_lines} : {5'd0, row_lines, 1'b0})) >= {1'b0, tim.vis_lines};
 
     // Row DMA fetch state
     typedef enum logic [2:0] {
@@ -588,6 +614,7 @@ module tandy2k_video (
             page_blank     <= 1'b0;
             hs_left        <= 8'd0;
             vs_left        <= 8'd0;
+            vs_half        <= 1'b0;
             hires_line     <= 15'd0;
             dma_seq_row    <= 8'd0;
             vpac_regs[16]  <= 8'hFF; // No sequential breaks until programmed
@@ -844,13 +871,15 @@ module tandy2k_video (
                     else if (hs_left != 8'd0)
                         hs_left <= hs_left - 8'd1;
 
+                    if (vs_begin) begin
+                        vs_left <= tim.vs_width;
+                        vs_half <= half_sync;
+                    end else if ((vs_left != 8'd0) && (vs_half ? mid_line : line_end)) begin
+                        vs_left <= vs_left - 8'd1;
+                    end
+
                     if (line_end) begin
                         char_cnt <= 8'd0;
-
-                        if (!frame_end && (line_cnt + 11'd1 == tim.vs_start))
-                            vs_left <= tim.vs_width;
-                        else if (vs_left != 8'd0)
-                            vs_left <= vs_left - 8'd1;
 
                         // Even number of characters: the Hi-Res board counts 16-dot words
                         if (frame_end)
@@ -887,7 +916,7 @@ module tandy2k_video (
 
                             // Take over the timing and control registers and pre-fetch row 0, two lines
                             // before the end of the frame
-                            if (line_cnt == (tim.lines - 11'd3)) begin
+                            if (line_cnt == (field_lines - 11'd3)) begin
                                 ctl_blank_mode <= vpac_regs[11][6];
                                 if (vpac_started && reg_tim_ok)
                                     nxt_tim <= reg_tim;
@@ -899,7 +928,7 @@ module tandy2k_video (
 
                             // Advance character row / scanline within visible area
                             if (line_cnt < (tim.vis_lines - 11'd1)) begin
-                                if (row_sl == row_last_sl) begin
+                                if (row_end) begin
                                     row_sl       <= next_row_sl;
                                     scroll_ofs   <= next_scroll;
                                     row_idx      <= row_idx + 8'd1;
@@ -921,7 +950,7 @@ module tandy2k_video (
                                         dma_row   <= row_idx + 8'd2;
                                     end
                                 end else begin
-                                    row_sl <= row_sl + 5'd1;
+                                    row_sl <= row_sl + (tim.half_rows ? 5'd2 : 5'd1);
                                 end
                             end
                         end

@@ -24,7 +24,6 @@ assign USER_OUT = '1;
 assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
 assign {SDRAM_DQ, SDRAM_A, SDRAM_BA, SDRAM_CLK, SDRAM_CKE, SDRAM_DQML, SDRAM_DQMH, SDRAM_nWE, SDRAM_nCAS, SDRAM_nRAS, SDRAM_nCS} = 'Z;
 
-assign VGA_F1         = 0;
 assign VGA_SCALER     = 0;
 assign VGA_DISABLE    = 0;
 assign HDMI_FREEZE    = 0;
@@ -278,6 +277,8 @@ tandy2k_top #(.USE_EXT_RAM(1'b1)) tandy2k
 	.vga_b            (vga_b_core),
 	.vga_hs           (hsync),
 	.vga_vs           (vsync),
+	.vga_f1           (VGA_F1),
+	.vga_interlace    (),
 	.vga_hblank       (hblank),
 	.vga_vblank       (vblank),
 	.vga_de           (vga_de_core),
