@@ -202,6 +202,13 @@ $(UART_BIN): ../rtl/i8251a_uart.sv tb_uart.cpp
 	$(VERILATOR) --cc --exe --build -j 0 -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-SYNCASYNCNET -O3 \
 		-CFLAGS -O2 --Mdir $(UART_DIR) --top-module i8251a_uart ../rtl/i8251a_uart.sv tb_uart.cpp
 
+FDC_DIR := $(OBJ_DIR)/fdc
+FDC_BIN := $(FDC_DIR)/Vi8272_fdc$(EXEEXT)
+
+$(FDC_BIN): ../rtl/i8272_fdc.sv tb_fdc.cpp
+	$(VERILATOR) --cc --exe --build -j 0 -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-UNSIGNED -Wno-CASEINCOMPLETE -Wno-SYNCASYNCNET -O3 \
+		-CFLAGS -O2 --Mdir $(FDC_DIR) --top-module i8272_fdc ../rtl/i8272_fdc.sv tb_fdc.cpp
+
 CPU_DIR := $(OBJ_DIR)/cpu
 CPU_BIN := $(CPU_DIR)/V$(TOP)$(EXEEXT)
 
@@ -211,7 +218,7 @@ $(CPU_BIN): $(RTL_FILES) tb_cpu.cpp
 		-GCPU_8MHZ_PACING=1 \
 		$(RTL_FILES) tb_cpu.cpp
 
-test: test-kbd test-uart test-cpu $(TEST_BIN)
+test: test-kbd test-uart test-fdc test-cpu $(TEST_BIN)
 	./$(TEST_BIN)
 
 test-paced: $(PACED_BIN)
@@ -225,6 +232,10 @@ test-kbd: $(KBD_BIN)
 test-uart: $(UART_BIN)
 	./$(UART_BIN)
 
+# Floppy controller alone: a transfer that is stopped late
+test-fdc: $(FDC_BIN)
+	./$(FDC_BIN)
+
 # Instruction times with the 8 MHz pacing on (the other tests run without it)
 test-cpu: $(CPU_BIN)
 	./$(CPU_BIN)
@@ -232,4 +243,4 @@ test-cpu: $(CPU_BIN)
 clean:
 	rm -rf $(BUILD_DIR) $(OBJ_DIR) microcode.bin
 
-.PHONY: all sim test test-kbd test-uart test-cpu test-paced clean
+.PHONY: all sim test test-kbd test-uart test-fdc test-cpu test-paced clean

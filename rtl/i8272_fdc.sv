@@ -21,7 +21,9 @@ module i8272_fdc #(
     parameter int RESET_DELAY_CLKS = 5600, // ~100 us @ 56.000 MHz (matches MAME upd765 poll_timer)
     parameter int SEEK_DELAY_CLKS  = 5600, // ~100 us @ 56.000 MHz (prevents instant IRQ race)
     parameter int ID_DELAY_CLKS    = 2800, // ~50 us @ 56.000 MHz
-    parameter int TC_WAIT_CLKS     = 5376, // 96 us: last byte and two CRC bytes at 250 kbit/s
+    // Longest wait for the terminal count after the last sector. The data went over in microseconds,
+    // but a real drive needs 16 ms for a sector (32 us per byte), and software relies on that.
+    parameter int TC_WAIT_CLKS     = 917504,
     parameter int MOTOR_TICK_CLKS  = 1792000 // 32 ms: one Head Unload Time step with the 4 MHz FDC clock
 ) (
     input  logic        clk,
@@ -205,6 +207,7 @@ module i8272_fdc #(
     logic [7:0]  seek_delay_pcn;
     logic [7:0]  seek_delay_st0;
     logic [15:0] id_delay_cnt;
+    logic [19:0] tc_wait_cnt;
     logic        fdc_seen_cmd;
     logic [1:0]  img_mounted_prev;
     logic [1:0]  media_chg_pend;
@@ -369,6 +372,17 @@ module i8272_fdc #(
         return 1'b0;
     endfunction
 
+    // WRITE DATA: no sector follows this one, so the terminal count must come now
+    wire wr_track_end = (cur_r == cur_eot)
+                      ? !(cmd_mt && (cur_h == 8'd0) && ((cur_us[0] ? drv_heads[1] : drv_heads[0]) == 2'd2))
+                      : !is_sec_valid(cur_c, cur_h, cur_r + 8'd1,
+                                      cur_us[0] ? drv_cyls[1]       : drv_cyls[0],
+                                      cur_us[0] ? drv_heads[1]      : drv_heads[0],
+                                      cur_us[0] ? drv_spt[1]        : drv_spt[0],
+                                      cur_us[0] ? drv_trk0_spt10[1] : drv_trk0_spt10[0],
+                                      cur_us[0] ? drv_trk40_key[1]  : drv_trk40_key[0],
+                                      cur_us[0] ? drv_fs2k[1]       : drv_fs2k[0]);
+
     // FORMAT TRACK: the sector ID must exist in the image and belong to the track under the head
     wire fmt_fits = is_sec_valid(cur_c, cur_h, cur_r,
                                  cur_us[0] ? drv_cyls[1]       : drv_cyls[0],
@@ -521,6 +535,7 @@ module i8272_fdc #(
             seek_delay_pcn <= 8'd0;
             seek_delay_st0 <= 8'h00;
             id_delay_cnt   <= 16'd0;
+            tc_wait_cnt    <= 20'd0;
             cmd_op5        <= 5'h00;
             cmd_op_mt      <= 1'b0;
             for (int i = 0; i < 8; i++)
@@ -1135,16 +1150,16 @@ module i8272_fdc #(
                                 intrq        <= 1'b1;
                                 state        <= ST_RESULT;
                             end else if (hit_eot_no_tc) begin
-                                // Give host DMA0/BIOS until the end of the CRC (~96 us) to pulse async FLDTC*
+                                // Give host DMA0/BIOS as long as a real sector takes (16 ms) to pulse async FLDTC*
                                 // after the last byte of the EOT sector before reporting EN error.
                                 eot_is_nd    <= 1'b0;
-                                id_delay_cnt <= 16'(TC_WAIT_CLKS);
+                                tc_wait_cnt  <= 20'(TC_WAIT_CLKS);
                                 state        <= ST_EXEC_RD_EOT_WAIT;
                             end else if (!next_valid) begin
-                                // Give host DMA0/BIOS ~96 us to pulse async FLDTC* (e.g., R=105 with EOT=5)
+                                // Give host DMA0/BIOS 16 ms to pulse async FLDTC* (e.g., R=105 with EOT=5)
                                 // before reporting ND error.
                                 eot_is_nd    <= 1'b1;
-                                id_delay_cnt <= 16'(TC_WAIT_CLKS);
+                                tc_wait_cnt  <= 20'(TC_WAIT_CLKS);
                                 state        <= ST_EXEC_RD_EOT_WAIT;
                             end else begin
                                 // Multi-sector read: fetch next sector
@@ -1194,7 +1209,7 @@ module i8272_fdc #(
                 end
 
                 // -------------------------------------------------------------
-                // EOT Terminal Count Wait (~96 us window for async FLDTC*)
+                // EOT Terminal Count Wait (16 ms window for async FLDTC*)
                 // -------------------------------------------------------------
                 ST_EXEC_RD_EOT_WAIT: begin
                     if (tc_latched || tc_pulse) begin
@@ -1220,12 +1235,12 @@ module i8272_fdc #(
                         res_bytes[6] <= cur_n;
                         res_idx      <= 3'd0;
                         res_total    <= 3'd7;
-                        id_delay_cnt <= 16'd0;
+                        tc_wait_cnt  <= 20'd0;
                         tc_latched   <= 1'b0;
                         eot_is_nd    <= 1'b0;
                         intrq        <= 1'b1;
                         state        <= ST_RESULT;
-                    end else if (id_delay_cnt <= 16'd1) begin
+                    end else if (tc_wait_cnt <= 20'd1) begin
                         res_bytes[0] <= {2'b01, 3'b000, cur_hd, cur_us};
                         res_bytes[1] <= eot_is_nd ? 8'h04 : 8'h80; // ND or EN (without TC)
                         res_bytes[2] <= 8'h00;
@@ -1235,12 +1250,12 @@ module i8272_fdc #(
                         res_bytes[6] <= cur_n;
                         res_idx      <= 3'd0;
                         res_total    <= 3'd7;
-                        id_delay_cnt <= 16'd0;
+                        tc_wait_cnt  <= 20'd0;
                         eot_is_nd    <= 1'b0;
                         intrq        <= 1'b1;
                         state        <= ST_RESULT;
                     end else begin
-                        id_delay_cnt <= id_delay_cnt - 16'd1;
+                        tc_wait_cnt <= tc_wait_cnt - 20'd1;
                     end
                 end
 
@@ -1341,6 +1356,7 @@ module i8272_fdc #(
                     active_lba  <= calc_lba;
                     sd_wr       <= cur_us[0] ? 2'b10 : 2'b01;
                     sd_ack_seen <= 1'b0;
+                    tc_wait_cnt <= 20'(TC_WAIT_CLKS);
                     state       <= ST_SD_WR_WAIT;
                 end
 
@@ -1350,6 +1366,9 @@ module i8272_fdc #(
                     if (ack_cur) begin
                         sd_wr       <= 2'b00;
                         sd_ack_seen <= 1'b1;
+                    end else if (sd_ack_seen && !is_format_wr && wr_track_end && !tc_latched && (tc_wait_cnt != 20'd0)) begin
+                        // Last sector: wait for async FLDTC* as in a read
+                        tc_wait_cnt <= tc_wait_cnt - 20'd1;
                     end else if (sd_ack_seen) begin
                         if (is_format_wr) begin
                             if (tc_latched || ((fmt_idx + 8'd1) >= fmt_sc)) begin
