@@ -30,6 +30,12 @@ module i80186_pcb (
     output logic        reloc_is_mem,   // 0 = I/O space (base = reloc_base[7:0]<<8), 1 = Mem space (base = reloc_base<<8)
     output logic [11:0] reloc_base,
 
+    // Chip-select wait states (CPU timing)
+    output logic [7:0]  ucs_base,       // Start of the upper memory area, A17-A10
+    output logic [1:0]  ucs_waits,
+    output logic [1:0]  pcs_lo_waits,   // PCS0-3: I/O 000h-1FFh
+    output logic [1:0]  pcs_hi_waits,   // PCS4-6: I/O 200h-37Fh
+
     // CPU interrupt interface (directly connects to s80x86 Core)
     output logic        cpu_intr,
     output logic [7:0]  cpu_irq,
@@ -68,6 +74,11 @@ module i80186_pcb (
 
     assign reloc_is_mem = relreg[12];
     assign reloc_base   = relreg[11:0];
+
+    assign ucs_base     = umcs[13:6];
+    assign ucs_waits    = umcs[1:0];
+    assign pcs_lo_waits = pacs[1:0];
+    assign pcs_hi_waits = mpcs[1:0];
 
     // =========================================================================
     // Timer Prescaler: CLKOUT / 4 = 6 MHz / 4 = 1.5 MHz

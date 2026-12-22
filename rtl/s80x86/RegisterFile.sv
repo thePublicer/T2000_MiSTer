@@ -23,6 +23,7 @@ module RegisterFile(input logic clk,
                     output logic [15:0] di,
                     output logic [15:0] bp,
                     output logic [15:0] bx,
+                    output logic [4:0] cl,      // Shift count, for the timing unit
                     // Read port.
                     input logic [2:0] rd_sel[2],
                     output logic [15:0] rd_val[2],
@@ -32,6 +33,8 @@ module RegisterFile(input logic clk,
                     input logic wr_en);
 
 reg [15:0] gprs[8];
+
+assign cl = gprs[CX][4:0];
 
 wire wr_sel_low_byte = ~wr_sel[2];
 wire [2:0] wr_8_bit_sel = {1'b0, wr_sel[1:0]};

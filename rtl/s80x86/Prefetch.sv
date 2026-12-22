@@ -37,6 +37,7 @@ module Prefetch(input logic clk,
                 input logic fifo_full,
                 // Memory port.
                 output logic mem_access,
+                output logic mem_stale,     // The word being fetched will be thrown away
                 input logic mem_ack,
                 output logic [19:1] mem_address,
                 input logic [15:0] mem_data);
@@ -59,6 +60,7 @@ wire _mem_access = !reset && !fifo_full && !mem_ack && !write_second && ~(~mem_a
 
 reg mem_access2;
 assign mem_access = mem_access2 & !mem_ack;
+assign mem_stale = abort_cur;
 
 always_ff @(posedge clk) begin
 mem_address <= _mem_address;

@@ -191,32 +191,20 @@ module tandy2k_top #(
     logic        cpu_pace_hold;
     logic        cpu_insn_start;
     logic        cpu_branch_flush;
+    logic        cpu_rep_next;
+    logic        cpu_data_second;
+    logic        cpu_fetch_stale;
+    logic [4:0]  cpu_cl;
+    /* verilator lint_off UNUSEDSIGNAL */
+    Instruction  cpu_insn;
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic        timing_hold;
+    logic        timing_fetch_go;
+    logic        fetch_access;              // Instruction fetch, once the bus is free for it
 
-    logic [5:0]  cpu_pace_cnt;
-    logic [5:0]  pace_add;
-    logic [6:0]  pace_next;
+    assign cpu_pace_hold = CPU_8MHZ_PACING && timing_hold;
+    assign fetch_access  = CPU_8MHZ_PACING ? timing_fetch_go : instr_m_access;
 
-    always_comb begin
-        pace_add  = (cpu_insn_start   ? 6'd5  : 6'd0)
-                  + (cpu_branch_flush ? 6'd10 : 6'd0)
-                  + (data_m_ack       ? 6'd4  : 6'd0);
-        pace_next = {1'b0, cpu_pace_cnt} + {1'b0, pace_add};
-        if (ce_8m && (cpu_pace_cnt != 6'd0))
-            pace_next = pace_next - 7'd1;
-        if (pace_next > 7'd31)
-            pace_next = 7'd31;
-    end
-
-    always_ff @(posedge clk_sys) begin
-        if (cpu_reset)
-            cpu_pace_cnt <= 6'd0;
-        else if (CPU_8MHZ_PACING)
-            cpu_pace_cnt <= pace_next[5:0];
-        else
-            cpu_pace_cnt <= 6'd0;
-    end
-
-    assign cpu_pace_hold  = CPU_8MHZ_PACING && (cpu_pace_cnt != 6'd0);
     assign dbg_cpu_halted = debug_stopped;
 
     Core cpu (
@@ -248,6 +236,11 @@ module tandy2k_top #(
         .debug_wr_en      (1'b0),
         .pace_hold        (cpu_pace_hold),
         .cpu_insn_start   (cpu_insn_start),
+        .cpu_insn         (cpu_insn),
+        .cpu_cl           (cpu_cl),
+        .cpu_rep_next     (cpu_rep_next),
+        .cpu_data_second  (cpu_data_second),
+        .cpu_fetch_stale  (cpu_fetch_stale),
         .cpu_branch_flush (cpu_branch_flush)
     );
 
@@ -328,6 +321,9 @@ module tandy2k_top #(
     logic [1:0]  pcb_tmrout;
     /* verilator lint_on UNUSEDSIGNAL */
 
+    logic [7:0]  ucs_base;
+    logic [1:0]  ucs_waits, pcs_lo_waits, pcs_hi_waits;
+
     i80186_pcb pcb (
         .clk               (clk_sys),
         .reset             (cpu_reset),
@@ -341,6 +337,10 @@ module tandy2k_top #(
         .reg_ack           (pcb_ack),
         .reloc_is_mem      (reloc_is_mem),
         .reloc_base        (reloc_base),
+        .ucs_base          (ucs_base),
+        .ucs_waits         (ucs_waits),
+        .pcs_lo_waits      (pcs_lo_waits),
+        .pcs_hi_waits      (pcs_hi_waits),
         .cpu_intr          (pcb_cpu_intr),
         .cpu_irq           (pcb_cpu_irq),
         .cpu_inta          (cpu_inta),
@@ -387,7 +387,7 @@ module tandy2k_top #(
         .a_m_addr        (instr_m_addr),
         .a_m_data_in     (instr_m_data_in),
         .a_m_data_out    (16'h0000),
-        .a_m_access      (instr_m_access && !dma_unsync_active),
+        .a_m_access      (fetch_access && !dma_unsync_active),
         .a_m_ack         (instr_m_ack),
         .a_m_wr_en       (1'b0),
         .a_m_bytesel     (2'b11),
@@ -1019,6 +1019,50 @@ module tandy2k_top #(
 
     assign dma_ack   = (io_ack_r && io_ack_is_dma) || (mem_ack && (mem_owner_r == MEM_DMA));
     assign dma_rdata = (io_ack_r && io_ack_is_dma) ? io_rdata_r : mem_rdata;
+
+    // =========================================================================
+    // 80186 Instruction and Bus Timing
+    // =========================================================================
+    function automatic logic [1:0] mem_waits(input logic [19:1] a);
+        return (a[19:18] == 2'b11 && a[17:10] >= ucs_base) ? ucs_waits : 2'd0;
+    endfunction
+    function automatic logic [1:0] io_waits(input logic [15:1] a);
+        return (a[15:9] == 7'd0)                    ? pcs_lo_waits
+             : (a[15:9] == 7'd1 && a[8:7] != 2'b11) ? pcs_hi_waits : 2'd0;
+    endfunction
+
+    i80186_timing cpu_timing (
+        .clk          (clk_sys),
+        .reset        (cpu_reset),
+        .ce_cpu       (ce_8m),
+        .insn_start   (cpu_insn_start),
+        .opcode       (cpu_insn.opcode),
+        .modrm        (cpu_insn.mod_rm),
+        .rep          (cpu_insn.rep != REP_PREFIX_NONE),
+        .prefix       (cpu_insn.has_segment_override),
+        .lock         (cpu_insn.lock),
+        .imm_count    (cpu_insn.immediates[0][4:0]),
+        .enter_level  (cpu_insn.immediates[1][4:0]),
+        .cl           (cpu_cl),
+        .rep_next     (cpu_rep_next),
+        .flush        (cpu_branch_flush),
+        .inta         (cpu_inta),
+        .inta_ext     (cpu_inta && |pcb_ext_inta),
+        .data_ack     (data_m_ack),
+        .data_second  (cpu_data_second),
+        .data_waits   (pcb_ack ? 2'd0 : d_io ? io_waits(data_m_addr[15:1]) : mem_waits(data_m_addr)),
+        .data_ram     (!d_io && !pcb_ack && data_m_addr[19:18] == 2'b00),
+        .dma_ack      (dma_ack),
+        .dma_waits    (dma_is_io ? io_waits(dma_addr[15:1]) : mem_waits(dma_addr)),
+        .vid_ack      (vid_vram_ack),
+        .fetch_req    (instr_m_access),
+        .fetch_stale  (cpu_fetch_stale),
+        .fetch_ack    (instr_m_ack),
+        .fetch_waits  (mem_waits(instr_m_addr)),
+        .fetch_ram    (instr_m_addr[19:18] == 2'b00),
+        .fetch_go     (timing_fetch_go),
+        .hold         (timing_hold)
+    );
 
     // =========================================================================
     // Memory Address Decoding

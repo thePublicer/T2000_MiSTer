@@ -30,7 +30,9 @@ module Microcode(input logic clk,
                  output logic start_interrupt,
                  output logic do_escape_fault,
                  output logic starting_instruction,
-                 input logic stall,
+                 input logic stall_in,
+                 input logic pace_hold,      // Wait before the next round of a REP
+                 output logic rep_next,
                  input logic divide_error,
                  input logic rm_is_reg,
                  input logic [2:0] modrm_reg,
@@ -90,6 +92,7 @@ module Microcode(input logic clk,
                  input logic [7:0] debug_addr,
                  input logic debug_run);
 
+wire stall;
 localparam num_instructions = 1196;
 localparam addr_bits = 11;
 localparam reset_address = 11'h129;
@@ -197,7 +200,12 @@ assign mem_write = current.mem_write;
 assign next_instruction = current.next_instruction;
 assign ra_modrm_rm_reg = current.ra_modrm_rm_reg;
 assign ra_sel = current.ra_sel;
-assign rb_cl = current.rb_cl;
+// Each round of a REP starts by testing CX. Wait there, and keep CX on the read port.
+wire rep_test = current.jump_type == JumpType_RB_ZERO && cur_instruction.rep != REP_PREFIX_NONE;
+wire rep_wait = rep_test && pace_hold;
+assign stall = stall_in || rep_wait;
+assign rep_next = rep_test && !stall && !rb_zero;
+assign rb_cl = current.rb_cl || rep_wait;
 assign rd_sel = current.rd_sel;
 assign rd_sel_source = current.rd_sel_source;
 assign reg_wr_source = current.reg_wr_source;

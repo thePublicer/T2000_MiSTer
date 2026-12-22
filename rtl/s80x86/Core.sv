@@ -49,6 +49,11 @@ module Core(input logic clk,
             // Optional instruction-boundary cycle pacing
             input logic pace_hold,
             output logic cpu_insn_start,
+            output Instruction cpu_insn,
+            output logic [4:0] cpu_cl,
+            output logic cpu_rep_next,
+            output logic cpu_data_second,
+            output logic cpu_fetch_stale,
             output logic cpu_branch_flush);
 
 // verilator lint_off UNUSED
@@ -235,6 +240,7 @@ RegisterFile    RegisterFile(.clk(clk),
                              .di(di),
                              .bp(bp),
                              .bx(bx),
+                             .cl(cpu_cl),
                              .is_8_bit(reg_is_8_bit),
                              .rd_sel(reg_rd_sel),
                              .rd_val(reg_rd_val),
@@ -304,6 +310,7 @@ Prefetch        Prefetch(.clk(clk),
                          .fifo_wr_data(fifo_wr_data),
                          .fifo_reset(fifo_reset),
                          .fifo_full(fifo_full),
+                         .mem_stale(cpu_fetch_stale),
                          .mem_access(instr_m_access),
                          .mem_ack(instr_m_ack),
                          .mem_address(instr_m_addr),
@@ -414,6 +421,7 @@ LoadStore       LoadStore(.clk(clk),
                           .wr_en(loadstore_is_store),
                           .busy(loadstore_busy),
                           .complete(loadstore_complete),
+                          .second_byte(cpu_data_second),
                           .io(io_operation));
 
 PosedgeToPulse PosedgeToPulse(.d(nmi),
@@ -429,7 +437,9 @@ Microcode       Microcode(.clk(clk),
                           .start_interrupt(start_interrupt),
                           .do_escape_fault(do_escape_fault),
                           .starting_instruction(starting_instruction),
-                          .stall(do_stall),
+                          .stall_in(do_stall),
+                          .pace_hold(pace_hold),
+                          .rep_next(cpu_rep_next),
                           .divide_error(divide_error),
                           .modrm_reg(regnum),
                           .int_enabled(flags[IF_IDX]),
@@ -486,6 +496,7 @@ Microcode       Microcode(.clk(clk),
                           .debug_run(debug_run));
 
 assign cpu_insn_start   = instruction_fifo_rd_en;
+assign cpu_insn         = cur_instruction;
 assign cpu_branch_flush = prefetch_load_new_ip;
 
 IP              IP(.clk(clk),

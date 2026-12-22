@@ -13,4 +13,5 @@
   - `microcode.bin` (used by Verilator simulation via `-DMICROCODE_ROM_PATH`)
   - `microcode.mif` (used by Quartus synthesis via `ram_init_file`)
 - **Local patches**:
+  - `Core.sv`, `Microcode.sv`, `Prefetch.sv`, `LoadStore.sv`, `RegisterFile.sv`: signals for `rtl/i80186_timing.sv` (current instruction, shift count, `REP` rounds, stale fetches), and a wait before each round of a `REP` while `pace_hold` is high.
   - `alu/daa.sv` and `alu/das.sv`: separated `reg [15:0] tmp;` declaration from assignment inside `do_daa`/`do_das` for IEEE 1800 SystemVerilog compliance and Verilator 5.x compatibility.

@@ -21,6 +21,7 @@ module i8272_fdc #(
     parameter int RESET_DELAY_CLKS = 5600, // ~100 us @ 56.000 MHz (matches MAME upd765 poll_timer)
     parameter int SEEK_DELAY_CLKS  = 5600, // ~100 us @ 56.000 MHz (prevents instant IRQ race)
     parameter int ID_DELAY_CLKS    = 2800, // ~50 us @ 56.000 MHz
+    parameter int TC_WAIT_CLKS     = 5376, // 96 us: last byte and two CRC bytes at 250 kbit/s
     parameter int MOTOR_TICK_CLKS  = 1792000 // 32 ms: one Head Unload Time step with the 4 MHz FDC clock
 ) (
     input  logic        clk,
@@ -1134,16 +1135,16 @@ module i8272_fdc #(
                                 intrq        <= 1'b1;
                                 state        <= ST_RESULT;
                             end else if (hit_eot_no_tc) begin
-                                // Give host DMA0/BIOS a short window (~50 us) to pulse async FLDTC*
+                                // Give host DMA0/BIOS until the end of the CRC (~96 us) to pulse async FLDTC*
                                 // after the last byte of the EOT sector before reporting EN error.
                                 eot_is_nd    <= 1'b0;
-                                id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                                id_delay_cnt <= 16'(TC_WAIT_CLKS);
                                 state        <= ST_EXEC_RD_EOT_WAIT;
                             end else if (!next_valid) begin
-                                // Give host DMA0/BIOS ~50 us to pulse async FLDTC* (e.g., R=105 with EOT=5)
+                                // Give host DMA0/BIOS ~96 us to pulse async FLDTC* (e.g., R=105 with EOT=5)
                                 // before reporting ND error.
                                 eot_is_nd    <= 1'b1;
-                                id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                                id_delay_cnt <= 16'(TC_WAIT_CLKS);
                                 state        <= ST_EXEC_RD_EOT_WAIT;
                             end else begin
                                 // Multi-sector read: fetch next sector
@@ -1193,7 +1194,7 @@ module i8272_fdc #(
                 end
 
                 // -------------------------------------------------------------
-                // EOT Terminal Count Wait (~50 us window for async FLDTC*)
+                // EOT Terminal Count Wait (~96 us window for async FLDTC*)
                 // -------------------------------------------------------------
                 ST_EXEC_RD_EOT_WAIT: begin
                     if (tc_latched || tc_pulse) begin

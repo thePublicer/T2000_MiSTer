@@ -1847,7 +1847,7 @@ int main(int argc, char** argv) {
     int      obs_rd = -1, obs_dma = 0;
     int      sd_byte_idx    = 0;
 
-    const int MAX_CYCLES = 50000000;
+    const int MAX_CYCLES = 300000000;
     for (int cyc = 0; cyc < MAX_CYCLES; cyc++) {
         tick();
 
@@ -2140,10 +2140,17 @@ int main(int argc, char** argv) {
 
 
     // Each access must take the expected time and raise the expected number of interrupts so far
+#ifdef PACED
+    const int ISR_US = 30; // The interrupt handler runs within the measured time: about 200 clocks at 8 MHz
+    const int RUN_US = 5;  // Fetching the instructions around the access from the ROM, 3 wait states
+#else
+    const int ISR_US = 0;
+    const int RUN_US = 3;
+#endif
     auto tmo_check = [&](const char* name, size_t i, bool timed_out, uint16_t data, uint16_t irqs) {
         const TimeoutProbe p = (i < tmo.size()) ? tmo[i] : TimeoutProbe{0, 0, 0, 0xFFFF};
         const int us = (p.end - p.start) / 56;
-        const bool ok = (timed_out ? (us >= 99 && us <= 103) : (us >= 0 && us <= 3)) &&
+        const bool ok = (timed_out ? (us >= 99 && us <= 103 + ISR_US) : (us >= 0 && us <= RUN_US)) &&
                         p.data == data && p.irqs == irqs && tmo.size() == 6;
         check(name, ok, us, timed_out ? 100 : 0);
         if (!ok) printf("    data 0x%04X (exp 0x%04X), interrupts %u (exp %u)\n", p.data, data, p.irqs, irqs);
@@ -2360,7 +2367,7 @@ int main(int argc, char** argv) {
         dut->monitor_sel = vm1 ? 3 : 0;
         dut->hires_board = board;
         download(build_board_bios(board != 0));
-        for (int cyc = 0; cyc < 12000000 && cp < 6; cyc++) {
+        for (int cyc = 0; cyc < 120000000 && cp < 6; cyc++) {
             tick();
             if (dut->ce_pix && dut->vga_de) {
                 if (y < 16 && x < 32) {
@@ -2467,7 +2474,7 @@ int main(int argc, char** argv) {
         };
         download(build_empty_drive_bios());
         size_t changes = 0;
-        for (int cyc = 0; cyc < 20000000 && got.size() < 18; cyc++) {
+        for (int cyc = 0; cyc < 200000000 && got.size() < 18; cyc++) {
             tick();
             if (dut->dbg_io_wr && (dut->dbg_bus_addr & 0xFFFF) == 0x035C) got.push_back(dut->dbg_bus_data & 0xFF);
             if (got.size() == 16 && changes == 0) { mount_a(0); changes++; }
@@ -2499,7 +2506,7 @@ int main(int argc, char** argv) {
         bool wr = false, sample = false, done = false;
         uint32_t cur = 0;
         download(build_hdc_bios());
-        for (int cyc = 0; cyc < 60000000 && !done; cyc++) {
+        for (int cyc = 0; cyc < 600000000 && !done; cyc++) {
             tick();
             if (dut->dbg_io_wr) {
                 const uint32_t port = dut->dbg_bus_addr & 0xFFFF;
@@ -2577,7 +2584,7 @@ int main(int argc, char** argv) {
         size_t cur = 0;
         bool done = false, line = true;
         download(build_serial_bios());
-        for (int cyc = 0; cyc < 20000000 && !done; cyc++) {
+        for (int cyc = 0; cyc < 200000000 && !done; cyc++) {
             dut->uart_rxd   = dut->uart_txd;
             dut->uart_cts_n = dut->uart_rts_n;
             dut->uart_dcd   = dut->uart_rts_n;
@@ -2624,7 +2631,7 @@ int main(int argc, char** argv) {
             for (int i = 0; i < 4; i++) tick();
         };
         download(build_mouse_bios());
-        for (int cyc = 0; cyc < 20000000 && !done; cyc++) {
+        for (int cyc = 0; cyc < 200000000 && !done; cyc++) {
             tick();
             if (!dut->dbg_io_wr) continue;
             const uint32_t port = dut->dbg_bus_addr & 0xFFFF;
@@ -2671,7 +2678,7 @@ int main(int argc, char** argv) {
         int  at = -1, ack = 0;
         bool done = false;
         download(build_hd_geo_bios());
-        for (int cyc = 0; cyc < 30000000 && !done; cyc++) {
+        for (int cyc = 0; cyc < 300000000 && !done; cyc++) {
             tick();
             if (dut->dbg_io_wr) {
                 const uint32_t port = dut->dbg_bus_addr & 0xFFFF;
@@ -2720,7 +2727,7 @@ int main(int argc, char** argv) {
         };
         mount_b(737280, false);
         download(build_flop_wr_bios());
-        for (int cyc = 0; cyc < 30000000 && !done; cyc++) {
+        for (int cyc = 0; cyc < 300000000 && !done; cyc++) {
             tick();
             if (dut->dbg_io_wr) {
                 const uint32_t port = dut->dbg_bus_addr & 0xFFFF;
@@ -2775,7 +2782,7 @@ int main(int argc, char** argv) {
         uint8_t shown[ADDR_CASE_COUNT + 2][25][2] = {};
         int cp = 0, x = 0, y = 0;
         download(build_addr_bios());
-        for (int cyc = 0; cyc < 20000000 && cp <= ADDR_CASE_COUNT; cyc++) {
+        for (int cyc = 0; cyc < 200000000 && cp <= ADDR_CASE_COUNT; cyc++) {
             tick();
             if (dut->ce_pix && dut->vga_de) {
                 const int cell = x / 8;
@@ -2824,7 +2831,7 @@ int main(int argc, char** argv) {
         int hs_age = 0, vs_age = 0;                 // Pixels and lines since sync began
         dut->hires_board = 1;
         download(build_row_bios());
-        for (int cyc = 0; cyc < 50000000 && cp <= ROW_CASE_COUNT; cyc++) {
+        for (int cyc = 0; cyc < 500000000 && cp <= ROW_CASE_COUNT; cyc++) {
             tick();
             if (dut->ce_pix) {
                 if (dut->vga_vs) line = -1;

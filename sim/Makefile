@@ -127,6 +127,7 @@ RTL_FILES := \
 	../rtl/s80x86/TempReg.sv \
 	../rtl/tandy2k_clocks.sv \
 	../rtl/i80186_pcb.sv \
+	../rtl/i80186_timing.sv \
 	../rtl/i8259a.sv \
 	../rtl/i8253_pit.sv \
 	../rtl/i8255a_ppi.sv \
@@ -175,6 +176,18 @@ $(TEST_BIN): $(RTL_FILES) tb_tandy2k.cpp
 		-GLPR_FLUSH_CLKS=20000 \
 		$(RTL_FILES) tb_tandy2k.cpp
 
+# The same tests with the CPU held to 8 MHz, as on MiSTer
+PACED_DIR := $(OBJ_DIR)/paced
+PACED_BIN := $(PACED_DIR)/V$(TOP)$(EXEEXT)
+
+$(PACED_BIN): $(RTL_FILES) tb_tandy2k.cpp
+	$(VERILATOR) $(VERILATOR_FLAGS) -O2 -CFLAGS -DPACED \
+		--Mdir $(PACED_DIR) \
+		-GCPU_8MHZ_PACING=1 \
+		-GFDC_MOTOR_TICK_CLKS=2000 \
+		-GLPR_FLUSH_CLKS=20000 \
+		$(RTL_FILES) tb_tandy2k.cpp
+
 KBD_DIR := $(OBJ_DIR)/kbd
 KBD_BIN := $(KBD_DIR)/Vtandy2k_kbd$(EXEEXT)
 
@@ -189,8 +202,20 @@ $(UART_BIN): ../rtl/i8251a_uart.sv tb_uart.cpp
 	$(VERILATOR) --cc --exe --build -j 0 -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-SYNCASYNCNET -O3 \
 		-CFLAGS -O2 --Mdir $(UART_DIR) --top-module i8251a_uart ../rtl/i8251a_uart.sv tb_uart.cpp
 
-test: test-kbd test-uart $(TEST_BIN)
+CPU_DIR := $(OBJ_DIR)/cpu
+CPU_BIN := $(CPU_DIR)/V$(TOP)$(EXEEXT)
+
+$(CPU_BIN): $(RTL_FILES) tb_cpu.cpp
+	$(VERILATOR) $(VERILATOR_FLAGS) -O3 -CFLAGS -O2 \
+		--Mdir $(CPU_DIR) \
+		-GCPU_8MHZ_PACING=1 \
+		$(RTL_FILES) tb_cpu.cpp
+
+test: test-kbd test-uart test-cpu $(TEST_BIN)
 	./$(TEST_BIN)
+
+test-paced: $(PACED_BIN)
+	./$(PACED_BIN)
 
 # Keyboard alone, on a slower clock so that key repeat can be timed
 test-kbd: $(KBD_BIN)
@@ -200,7 +225,11 @@ test-kbd: $(KBD_BIN)
 test-uart: $(UART_BIN)
 	./$(UART_BIN)
 
+# Instruction times with the 8 MHz pacing on (the other tests run without it)
+test-cpu: $(CPU_BIN)
+	./$(CPU_BIN)
+
 clean:
 	rm -rf $(BUILD_DIR) $(OBJ_DIR) microcode.bin
 
-.PHONY: all sim test test-kbd test-uart clean
+.PHONY: all sim test test-kbd test-uart test-cpu test-paced clean

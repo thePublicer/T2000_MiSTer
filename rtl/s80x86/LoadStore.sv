@@ -41,7 +41,8 @@ module LoadStore(input logic clk,
                  input logic is_8bit,
                  input logic wr_en,
                  output logic busy,
-                 output logic complete);
+                 output logic complete,
+                 output logic second_byte);
 
 reg [15:0] mar;
 reg [15:0] mdr;
@@ -75,7 +76,6 @@ end
 
 wire unaligned = mar[0];
 reg fetching;
-reg second_byte;
 
 always_ff @(posedge clk or posedge reset)
     if (reset)

@@ -1,6 +1,7 @@
 set_global_assignment -name QIP_FILE rtl/s80x86/s80x86.qip
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/tandy2k_clocks.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/i80186_pcb.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/i80186_timing.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/i8259a.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/i8253_pit.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/i8255a_ppi.sv

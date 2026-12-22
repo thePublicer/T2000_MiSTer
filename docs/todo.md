@@ -15,7 +15,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 - [x] `rtl/tandy2k_kbd.sv`: PS/2 Set-2 → Tandy 2000 HLE scancode translator (`PIC1 IR0`).
 - [x] `rtl/tandy2k_clkmouse.sv`: SAB3019-compatible 4-register BCD RTC (Month/Date/Hours/Minutes with full rollover and masked readback, synced from MiSTer `RTC`) + 3-button PS/2 mouse adapter (`0x02FC-0x02FF`, `PIC1 IR2`).
 - [x] `rtl/tandy2k_ddram.sv`: Configurable 128 KB–896 KB system RAM in MiSTer DDR3.
-- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 225/225 passing full-system regression tests in `sim/tb_tandy2k.cpp`, plus 18/18 keyboard tests in `sim/tb_kbd.cpp` and 17/17 serial chip tests in `sim/tb_uart.cpp`.
+- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 225/225 passing full-system regression tests in `sim/tb_tandy2k.cpp`, plus 18/18 keyboard tests in `sim/tb_kbd.cpp`, 17/17 serial chip tests in `sim/tb_uart.cpp` and 86/86 CPU speed tests in `sim/tb_cpu.cpp`.
 
 ## 2. MiSTer FPGA Build & Hardware Verification
 
@@ -75,7 +75,14 @@ Living checklist of completed baseline features and planned work across FPGA har
   - Added parity, 1.5 and 2 stop bits, break detection, and 1x clock reception. Characters of 5 to 7 bits are now received in the right bit positions, and characters sent back to back no longer have a gap of one clock.
   - Synchronous mode is not implemented. It needs clocks from the remote device, which MiSTer does not provide.
 - [x] `rtl/tandy2k_printer.sv`: Printed bytes go to a fixed-size file mounted in the OSD (`Mount Printer Output:`) or with `--printer-img`; a full or read-only file reads as paper out.
-- [ ] Audit `s80x86` 80186 instruction timing and 8.000 MHz pacing accuracy against real Tandy 2000 hardware.
+- [x] `rtl/i80186_timing.sv`: instruction speed checked against the iAPX 186 data sheet in the Technical Reference (`sim/tb_cpu.cpp`, `make -C sim test-cpu`: 86 instructions and short sequences timed from RAM). The old pacing gave every instruction 5 clocks plus 4 per memory access and 10 per jump: multiply, divide and repeated string instructions ran 3 to 11 times too fast, and the shortest instructions took 2.5 times too long. Now:
+  - Every instruction takes its data sheet clocks, including shift counts, `REP` rounds, jumps taken or not, and words at odd addresses. A repeated string instruction waits between rounds, so interrupts still get in.
+  - Instruction fetches take 4 clocks per word and share the bus with data, DMA, screen reads and RAM refresh. Wait states come from the 80186 chip-select registers (the BIOS sets 2 for I/O and 3 for the ROM).
+  - `rtl/i8272_fdc.sv` waits 96 us for the terminal count after the last sector of a track (the last byte and two CRC bytes at 250 kbit/s) instead of 50 us, which was too short for the BIOS at real speed: every read that ended on sector 9 failed.
+  - `make -C sim test-paced` runs the full-system tests with the CPU held to 8 MHz, as on MiSTer. Before this, all tests ran without pacing.
+  - Estimated, not measured: the cost of a refresh (3 clocks every 15 us) and of each screen word read by the CRT 9007 (3 clocks), and interrupt entry (42 clocks, 55 through the 8259As, from Intel's later 80C186 manual).
+- [ ] `rtl/i8272_fdc.sv` hands over a sector in microseconds. A real drive takes 32 us per byte and has to wait for the sector to come round, so floppy loading is faster than on a real Tandy 2000.
+- [ ] Compare the speed with a real Tandy 2000 (for example a timed BASIC or DOS loop).
 
 ## 6. Verilator Simulator & Documentation (`sim/`, `Readme.md`)
 

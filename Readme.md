@@ -7,6 +7,7 @@ MiSTer FPGA core for the **1983 Tandy TRS-80 Model 2000 / 2000HD** personal comp
 | Subsystem | Module | Description |
 |-----------|--------|-------------|
 | CPU | `rtl/s80x86/` | Intel 80186 ISA core paced at 8.000 MHz (from 56.000 MHz `clk_sys`) |
+| 80186 timing | `rtl/i80186_timing.sv` | Data sheet clocks for every instruction, bus cycles for fetches, wait states, DMA and refresh |
 | 80186 PCB | `rtl/i80186_pcb.sv` | Relocatable PCB (default `0xFF00`), 3 timers (2.0 MHz), 2-ch bus-master DMA, PIC with external dual-8259A cascade mode (`INT0`/`INT1`) |
 | Dual PIC | `rtl/i8259a.sv` | `PIC0` (`0x0060-0x0063` → `INT0`) and `PIC1` (`0x0070-0x0073` → `INT1`) |
 | Timer / Speaker | `rtl/i8253_pit.sv` | `0x0040-0x0047`: Ch0 1.0 MHz speaker, Ch1 2.0 MHz UART baud clock, Ch2 2.0 MHz refresh |
@@ -108,11 +109,17 @@ tr -d '\000' < printer.txt | tr '\r' '\n' > listing.txt
 Requires `verilator` and `g++`. For the interactive SDL2 GUI simulator, install `libsdl2-dev` (and optionally `libpng-dev` and `pkg-config`):
 
 ```bash
-# Run the 18 keyboard, 17 serial chip and 225 automated full-system hardware regression tests
+# Run the 18 keyboard, 17 serial chip, 86 CPU speed and 225 automated full-system hardware regression tests
 make -C sim test
+
+# Run the full-system tests with the CPU at its real 8 MHz speed, as on MiSTer
+make -C sim test-paced
 
 # Build the interactive SDL2 + Dear ImGui Verilator simulator
 make -C sim sim
+
+# The same with the CPU held to its real 8 MHz speed, as on MiSTer (the default build runs it unpaced)
+make -C sim sim PACING=1 BUILD_DIR=build_paced
 ```
 
 ### Running the SDL2 GUI Simulator
