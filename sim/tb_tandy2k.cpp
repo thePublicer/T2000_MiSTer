@@ -30,6 +30,8 @@
 //       The CM-1 and VM-1 pictures for each setting of the graphics/text and VIDOUTS switches
 //   24. Mounted floppies, write protection and geometry survive a ROM download and a reset
 //       An empty floppy drive answers every command with Not Ready
+//   32. Whole Hi-Res pictures: every pixel of three planes, drawing by byte and read-modify-write, read back
+//   31. Hard disk formatted, given a boot sector and system file, then booted twice with drive A empty
 //   30. Serial port with a loopback plug: data, bit times from the 8253, interrupts, modem lines
 //   29. Mouse 40 Hz reports and button interrupts
 //   28. Hard disk geometry for each supported image size
@@ -1674,6 +1676,246 @@ static std::vector<uint8_t> model_rows(const RowCase& c, const RowMemory& m) {
     return out;
 }
 
+// Test 31: format a blank hard disk and boot from it. The first ROM formats three tracks, then writes a boot
+// sector and a 40 sector "system file" after it, which spans both heads and two cylinders. The second does
+// what boot ROM 02.00.00 does: it finds drive A empty, tests and restores the hard disk, reads its first
+// sector, checks the signature and runs it. The boot sector loads and runs the file, which reports its own
+// checksum (0x0372), adds 1 to a count in its last word, writes that sector back and reports the count.
+constexpr int      BOOT_FILE = 40;                  // Sectors
+constexpr uint64_t BOOT_HD   = 5326848;             // 306 cylinders, 2 heads, 17 sectors
+
+// Transfers sector AX: reads to ES:DI, or writes from DS:SI. Uses AX, BX, CX and DX
+static void emit_hd_xfer(std::vector<uint8_t>& b, size_t& p, bool write) {
+    auto bytes = [&](std::initializer_list<uint8_t> v) { for (uint8_t x : v) emit8(b, p, x); };
+    auto wait  = [&](uint8_t mask, bool set) {      // Never ends if the disk fails, so the test stops there
+        bytes({0xB2, 0x7E, 0xEC, 0xA8, mask, static_cast<uint8_t>(set ? 0x74 : 0x75), 0xFB});
+    };
+    bytes({0x31, 0xD2});                            // xor dx, dx
+    mov_bx_imm(b, p, 17);
+    bytes({0xF7, 0xF3, 0x42});                      // div bx; inc dx (sector)
+    bytes({0xD1, 0xE8, 0x18, 0xDB});                // shr ax, 1 (cylinder); sbb bl, bl (head)
+    bytes({0x80, 0xE3, 0x01, 0x80, 0xCB, 0x20});    // and bl, 1; or bl, 20h
+    bytes({0x89, 0xC1, 0x88, 0xD0});                // mov cx, ax; mov al, dl
+    mov_dx_imm(b, p, 0x0276); out_dx_al(b, p);
+    bytes({0xB2, 0x78, 0x88, 0xC8, 0xEE});          // Cylinder, low then high
+    bytes({0xB2, 0x7A, 0x88, 0xE8, 0xEE});
+    bytes({0xB2, 0x7C, 0x88, 0xD8, 0xEE});          // Drive and head
+    bytes({0xB2, 0x74, 0xB0, 0x01, 0xEE});
+    bytes({0xB2, 0x7E, 0xB0, static_cast<uint8_t>(write ? 0x30 : 0x20), 0xEE});
+    wait(0x08, true);
+    mov_cx_imm(b, p, 512);
+    bytes({0xB2, 0x70});
+    if (write) { bytes({0xAC, 0xEE, 0xE2, 0xFC}); wait(0x80, false); } // lodsb; out dx, al; loop
+    else         bytes({0xEC, 0xAA, 0xE2, 0xFC});                      // in al, dx; stosb; loop
+}
+
+static std::vector<uint8_t> build_boot_sector() {
+    std::vector<uint8_t> b(512, 0);
+    size_t p = 0;
+    auto bytes = [&](std::initializer_list<uint8_t> v) { for (uint8_t x : v) emit8(b, p, x); };
+    mov_ax_imm(b, p, 0x1000); mov_es_ax(b, p);
+    bytes({0x31, 0xFF, 0xBE, 0x01, 0x00});          // xor di, di; mov si, 1
+    const size_t next = p;
+    bytes({0x89, 0xF0});                            // mov ax, si
+    emit_hd_xfer(b, p, false);
+    bytes({0x46, 0x83, 0xFE, BOOT_FILE + 1, 0x75}); // inc si; cmp si, 41; jne next
+    emit8(b, p, static_cast<uint8_t>(next - (p + 1)));
+    emit8(b, p, 0xEA); emit16(b, p, 0x0000); emit16(b, p, 0x1000);
+    b[510] = 'T'; b[511] = 'B';                     // As HFORMAT marks its boot sector
+    return b;
+}
+
+static std::vector<uint8_t> build_boot_file() {
+    std::vector<uint8_t> b(BOOT_FILE * 512);
+    uint16_t v = 0x2000;
+    for (auto& x : b) { v = row_random(v); x = v >> 8; }
+    const uint16_t count = BOOT_FILE * 512 - 2;
+    b[count] = b[count + 1] = 0;
+    size_t p = 0;
+    auto bytes = [&](std::initializer_list<uint8_t> v) { for (uint8_t x : v) emit8(b, p, x); };
+    bytes({0x8C, 0xC8}); mov_ds_ax(b, p);           // mov ax, cs
+    bytes({0x31, 0xF6, 0x31, 0xDB});                // xor si, si; xor bx, bx
+    mov_cx_imm(b, p, BOOT_FILE * 256);
+    bytes({0xAD, 0xD1, 0xC3, 0x01, 0xC3, 0xE2, 0xF9}); // lodsw; rol bx, 1; add bx, ax; loop
+    bytes({0x89, 0xD8}); report_ax(b, p);           // mov ax, bx
+    bytes({0xFF, 0x06}); emit16(b, p, count);       // inc word [count]
+    mov_ax_imm(b, p, BOOT_FILE);
+    emit8(b, p, 0xBE); emit16(b, p, count - 510);   // mov si, last sector
+    emit_hd_xfer(b, p, true);
+    mov_ax_mem(b, p, count); report_ax(b, p);
+    report_checkpoint(b, p, 1);
+    hlt(b, p);
+    return b;
+}
+
+static std::vector<uint8_t> build_hd_format_bios() {
+    std::vector<uint8_t> rom(8192, 0xFF);
+    size_t pc = 0;
+    auto out8  = [&](uint16_t port, uint8_t v) { mov_dx_imm(rom, pc, port); mov_ax_imm(rom, pc, v); out_dx_al(rom, pc); };
+    auto bytes = [&](std::initializer_list<uint8_t> v) { for (uint8_t x : v) emit8(rom, pc, x); };
+    auto status = [&]() {
+        for (uint16_t port : {0x027E, 0x0272}) {
+            mov_dx_imm(rom, pc, port); in_al_dx(rom, pc);
+            mov_dx_imm(rom, pc, 0x0354); out_dx_al(rom, pc);
+        }
+    };
+    // The start of the file holds its code; the rest is made here, as build_boot_file does it
+    const std::vector<uint8_t> file = build_boot_file(), boot = build_boot_sector();
+    constexpr size_t CODE = 256, TABLES = 0x1000;
+    std::copy(file.begin(), file.begin() + CODE, rom.begin() + TABLES);
+    std::copy(boot.begin(), boot.end(), rom.begin() + TABLES + CODE);
+    for (int i = 0; i < 17; i++) { rom[TABLES + 0x400 + 2 * i] = 0; rom[TABLES + 0x401 + 2 * i] = i * 4 % 17 + 1; }
+    cli(rom, pc);
+    bytes({0xFC});                                  // cld
+    mov_ax_imm(rom, pc, 0x1000); mov_es_ax(rom, pc);
+    mov_ax_imm(rom, pc, 0x2000); mov_bx_imm(rom, pc, 25173);
+    mov_cx_imm(rom, pc, BOOT_FILE * 512 - 2);
+    bytes({0x31, 0xFF, 0xF7, 0xE3, 0x05}); emit16(rom, pc, 13849); // xor di, di; next: mul bx; add ax, 13849
+    bytes({0x86, 0xC4, 0xAA, 0x86, 0xC4, 0xE2, 0xF4}); // xchg al, ah; stosb; xchg al, ah; loop next
+    bytes({0x31, 0xC0, 0xAB});                      // xor ax, ax; stosw
+    mov_ax_imm(rom, pc, 0xFE00); mov_ds_ax(rom, pc);
+    bytes({0xBE}); emit16(rom, pc, TABLES);         // mov si, code
+    bytes({0x31, 0xFF}); mov_cx_imm(rom, pc, CODE); bytes({0xF3, 0xA4}); // xor di, di; rep movsb
+    out8(0x026C, 0);
+    for (int track = 0; track < 3; track++) {
+        out8(0x0274, 17); out8(0x0276, 30); out8(0x0278, track / 2); out8(0x027A, 0);
+        out8(0x027C, 0x20 | (track & 1)); out8(0x027E, 0x50);
+        bytes({0xBE}); emit16(rom, pc, TABLES + 0x400);
+        mov_cx_imm(rom, pc, 512); mov_dx_imm(rom, pc, 0x0270);
+        bytes({0xAC, 0xEE, 0xE2, 0xFC});            // lodsb; out dx, al; loop
+        status();
+    }
+    bytes({0xBE}); emit16(rom, pc, TABLES + CODE);
+    mov_ax_imm(rom, pc, 0);
+    emit_hd_xfer(rom, pc, true);
+    status();
+    mov_ax_imm(rom, pc, 0x1000); mov_ds_ax(rom, pc);
+    bytes({0x31, 0xF6, 0xBF, 0x01, 0x00});          // xor si, si; mov di, 1
+    const size_t next = pc;
+    bytes({0x89, 0xF8});                            // mov ax, di
+    emit_hd_xfer(rom, pc, true);
+    bytes({0x47, 0x83, 0xFF, BOOT_FILE + 1, 0x75}); // inc di; cmp di, 41; jne next
+    emit8(rom, pc, static_cast<uint8_t>(next - (pc + 1)));
+    status();
+    report_checkpoint(rom, pc, 1);
+    hlt(rom, pc);
+    if (pc > TABLES) { printf("ERROR: hard disk format ROM is too large\n"); exit(1); }
+    size_t rv = 0x1FF0;
+    emit8(rom, rv, 0xEA); emit16(rom, rv, 0x0000); emit16(rom, rv, 0xFE00);
+    return rom;
+}
+
+static std::vector<uint8_t> build_hd_boot_bios() {
+    std::vector<uint8_t> rom(8192, 0xFF);
+    size_t pc = 0;
+    auto out8  = [&](uint16_t port, uint8_t v) { mov_dx_imm(rom, pc, port); mov_ax_imm(rom, pc, v); out_dx_al(rom, pc); };
+    auto bytes = [&](std::initializer_list<uint8_t> v) { for (uint8_t x : v) emit8(rom, pc, x); };
+    auto pause = [&]() { mov_cx_imm(rom, pc, 3000); bytes({0xE2, 0xFE}); };
+    auto stop_if = [&](uint8_t jcc) { bytes({static_cast<uint8_t>(jcc ^ 1), 0x01, 0xF4}); }; // skip the hlt
+    cli(rom, pc);
+    bytes({0xFC});                                  // cld
+    mov_ax_imm(rom, pc, 0x1000); mov_es_ax(rom, pc); // Nothing may be left in memory from the run before
+    bytes({0x31, 0xC0, 0x31, 0xFF}); mov_cx_imm(rom, pc, BOOT_FILE * 256); bytes({0xF3, 0xAB}); // rep stosw
+    mov_es_ax(rom, pc); mov_ds_ax(rom, pc);
+    mov_ax_imm(rom, pc, 0x0020); out_imm_al(rom, pc, 0x00); // FDCRESET* high
+    pause();
+    for (int i = 0; i < 4; i++) { fdc_send(rom, pc, 0x08); fdc_recv(rom, pc); fdc_recv(rom, pc); }
+    fdc_send(rom, pc, 0x07); fdc_send(rom, pc, 0x00);
+    pause();
+    fdc_send(rom, pc, 0x08); fdc_recv(rom, pc);
+    bytes({0x50}); fdc_recv(rom, pc); bytes({0x58}); // push ax; pop ax: ST0
+    bytes({0xA8, 0x08}); stop_if(0x74);             // Not ready: go on to the hard disk
+    for (uint8_t v : {0xAA, 0x55}) {
+        out8(0x0278, v); in_al_dx(rom, pc);
+        bytes({0x3C, v}); stop_if(0x75);
+    }
+    mov_dx_imm(rom, pc, 0x026C); in_al_dx(rom, pc);
+    out8(0x027C, 0x20); out8(0x0272, 0x20);
+    for (uint8_t cmd : {0x10, 0x70, 0x10}) {        // Restore, seek to cylinder 5, restore
+        out8(0x0274, 1); out8(0x0276, 1); out8(0x0278, cmd == 0x70 ? 5 : 0); out8(0x027A, 0);
+        out8(0x027C, 0x20); out8(0x027E, cmd);
+        in_al_dx(rom, pc);
+        bytes({0x3C, 0x50}); stop_if(0x75);         // Ready, seek complete, no error
+    }
+    bytes({0xBF}); emit16(rom, pc, 0x7C00);         // mov di, 7C00h
+    mov_ax_imm(rom, pc, 0);
+    emit_hd_xfer(rom, pc, false);
+    bytes({0x81, 0x3E}); emit16(rom, pc, 0x7DFE); emit16(rom, pc, 0x4254); // cmp word [7DFEh], "TB"
+    stop_if(0x75);
+    emit8(rom, pc, 0xEA); emit16(rom, pc, 0x7C00); emit16(rom, pc, 0x0000);
+    size_t rv = 0x1FF0;
+    emit8(rom, rv, 0xEA); emit16(rom, rv, 0x0000); emit16(rom, rv, 0xFE00);
+    return rom;
+}
+
+// Test 32: whole Hi-Res pictures, all three planes and eight colors. The first is three planes of different
+// noise. For the second, a part of each plane is changed with byte and read-modify-write cycles at even and
+// odd addresses, as drawing software does, and the palette is changed. Then a checksum of each plane as the
+// CPU reads it.
+static const uint8_t HIRES_PALETTE[2][8] = {{0x0, 0x9, 0x2, 0xB, 0x4, 0xD, 0x6, 0xF}, {0xC, 0x1, 0xA, 0x3, 0xE, 0x5, 0x7, 0x0}};
+static const uint8_t HIRES_FILL[3] = {0x3C, 0xA5, 0x81};
+constexpr int HIRES_LINES = 150;                    // Changed lines, from line 100 + 30 for each plane
+
+static std::vector<uint8_t> build_hires_bios() {
+    std::vector<uint8_t> rom(8192, 0xFF);
+    size_t pc = 0;
+    auto out8  = [&](uint16_t port, uint8_t v) { mov_dx_imm(rom, pc, port); mov_ax_imm(rom, pc, v); out_dx_al(rom, pc); };
+    auto bytes = [&](std::initializer_list<uint8_t> v) { for (uint8_t x : v) emit8(rom, pc, x); };
+    auto next_frame = [&]() { emit_wait_vretrace(rom, pc, false); emit_wait_vretrace(rom, pc, true); };
+    auto palette = [&](int n) { for (int i = 0; i < 8; i++) out8(0x0180 + 2 * i, HIRES_PALETTE[n][i]); };
+    cli(rom, pc);
+    bytes({0xFC});                                  // cld
+    out8(0x012C, 0x00); out8(0x0101, 0xC3); out8(0x012A, 0x00);
+    mov_ax_imm(rom, pc, 0xE000); mov_es_ax(rom, pc); mov_ds_ax(rom, pc);
+    bytes({0x31, 0xED});                            // xor bp, bp
+    mov_bx_imm(rom, pc, 25173);
+    for (int plane = 0; plane < 3; plane++) {
+        out8(0x01A0, 0x30 | 1 << plane);
+        mov_cx_imm(rom, pc, 0x4000);
+        bytes({0x31, 0xFF, 0x89, 0xE8});            // xor di, di; mov ax, bp
+        bytes({0xF7, 0xE3, 0x05}); emit16(rom, pc, 13849); // next: mul bx; add ax, 13849
+        bytes({0xAB, 0xE2, 0xF8, 0x89, 0xC5});      // stosw; loop next; mov bp, ax
+    }
+    next_frame();
+    palette(0);
+    report_checkpoint(rom, pc, 1); next_frame();
+    report_checkpoint(rom, pc, 0);
+    for (int plane = 0; plane < 3; plane++) {
+        out8(0x01A0, 0x30 | 1 << plane);
+        bytes({0xBF}); emit16(rom, pc, (100 + 30 * plane) * 80 + 10 + plane); // mov di, first byte
+        mov_cx_imm(rom, pc, HIRES_LINES);
+        const size_t line = pc;
+        bytes({0xC6, 0x05, HIRES_FILL[plane]});     // mov byte [di], fill
+        bytes({0xF6, 0x55, 0x01});                  // not byte [di+1]
+        bytes({0x80, 0x4D, 0x05, 0x18});            // or byte [di+5], 18h
+        bytes({0x80, 0x65, 0x08, 0xE7});            // and byte [di+8], E7h
+        bytes({0x81, 0x75, 0x0B, 0x0F, 0xF1});      // xor word [di+11], F10Fh
+        bytes({0x83, 0xC7, 0x50, 0xE2}); emit8(rom, pc, static_cast<uint8_t>(line - (pc + 1))); // add di, 80; loop line
+    }
+    next_frame();
+    palette(1);
+    report_checkpoint(rom, pc, 2); next_frame();
+    report_checkpoint(rom, pc, 0);
+    for (int plane = 0; plane < 3; plane++) {
+        out8(0x01A0, 0x30 | 1 << plane);
+        mov_cx_imm(rom, pc, 0x4000);
+        bytes({0x31, 0xF6, 0x31, 0xDB});            // xor si, si; xor bx, bx
+        bytes({0xAD, 0xD1, 0xC3, 0x01, 0xC3, 0xE2, 0xF9}); // lodsw; rol bx, 1; add bx, ax; loop
+        bytes({0x89, 0xD8}); report_ax(rom, pc);
+    }
+    report_checkpoint(rom, pc, 3);
+    hlt(rom, pc);
+    size_t rv = 0x1FF0;
+    emit8(rom, rv, 0xEA); emit16(rom, rv, 0x0000); emit16(rom, rv, 0xFE00);
+    return rom;
+}
+
+static uint16_t rol_sum(const uint8_t* p, size_t size) { // Checksum the ROMs above report
+    uint16_t sum = 0;
+    for (size_t i = 0; i < size; i += 2) sum = uint16_t((sum << 1 | sum >> 15) + (p[i] | p[i + 1] << 8));
+    return sum;
+}
+
 int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
     Vtandy2k_top* dut = new Vtandy2k_top;
@@ -2923,9 +3165,142 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Test 31: format a hard disk, then boot from it twice
+    {
+        std::vector<uint8_t> disk(BOOT_HD, 0xE5), sts;
+        std::vector<uint32_t> reads, writes;
+        std::vector<uint16_t> told;
+        auto mount = [&](int drive, uint64_t size) {
+            dut->img_size     = size;
+            dut->img_readonly = 0;
+            dut->img_mounted  = 1 << drive;
+            tick();
+            dut->img_mounted  = 0;
+            tick();
+        };
+        auto run = [&]() {                          // Until checkpoint 1, with the disk image as the SD card
+            int    idx = -1;
+            bool   wr = false, sample = false;
+            size_t base = 0;
+            sts.clear(); reads.clear(); writes.clear(); told.clear();
+            for (int cyc = 0; cyc < 100000000; cyc++) {
+                tick();
+                if (dut->dbg_io_wr) {
+                    const uint32_t port = dut->dbg_bus_addr & 0xFFFF;
+                    if (port == 0x0354) sts.push_back(dut->dbg_bus_data & 0xFF);
+                    if (port == 0x0372) told.push_back(dut->dbg_bus_data & 0xFFFF);
+                    if (port == 0x0370) return true;
+                }
+                if (idx < 0) {
+                    if (!((dut->sd_rd | dut->sd_wr) & 0x4)) continue;
+                    wr   = dut->sd_wr & 0x4;
+                    (wr ? writes : reads).push_back(dut->sd_lba2);
+                    base = size_t(dut->sd_lba2) * 512;
+                    if (base >= disk.size()) return false;
+                    idx = 0;
+                    sample = false;
+                    dut->sd_ack = 0x4;
+                } else if (idx == 512) {
+                    dut->sd_buff_wr = 0;
+                    dut->sd_ack = 0;
+                    idx = -1;
+                } else {
+                    dut->sd_buff_addr = idx;
+                    if (!wr) {
+                        dut->sd_buff_dout = disk[base + idx++];
+                        dut->sd_buff_wr = 1;
+                    } else {
+                        if (sample) disk[base + idx++] = dut->sd_buff_din2;
+                        sample = !sample;
+                    }
+                }
+            }
+            return false;
+        };
+        std::vector<uint32_t> all(BOOT_FILE + 1);
+        for (size_t i = 0; i < all.size(); i++) all[i] = i;
+        mount(0, 0);
+        mount(2, BOOT_HD);
+        download(build_hd_format_bios());
+        bool ok = run();
+        const std::vector<uint8_t> good_sts = {0x50, 0, 0x50, 0, 0x50, 0, 0x50, 0, 0x50, 0};
+        check("Hard disk format: status", ok && sts == good_sts, sts.size(), good_sts.size());
+        std::vector<uint8_t> want = build_boot_sector(), file = build_boot_file();
+        want.insert(want.end(), file.begin(), file.end());
+        want.resize(disk.size(), 0xE5);
+        size_t bad = 0;
+        for (size_t i = 0; i < disk.size(); i++) bad += disk[i] != want[i];
+        check("Hard disk format: system written", ok && !bad && writes == all, bad, 0);
+        download(build_hd_boot_bios());
+        for (int n = 1; n <= 2; n++) {              // The second time with a reset only, as from the OSD
+            if (n == 2) {
+                dut->reset = 1;
+                for (int i = 0; i < 10; i++) tick();
+                dut->reset = 0;
+            }
+            const uint16_t sum = rol_sum(&disk[512], BOOT_FILE * 512);
+            ok = run();
+            told.resize(2, 0xDEAD);
+            const std::string who = n == 1 ? "Boot from hard disk" : "Boot again after a reset";
+            check((who + ": system loaded").c_str(), told[0] == sum && reads == all, told[0], sum);
+            check((who + ": disk written").c_str(),
+                  ok && told[1] == n && disk[(BOOT_FILE + 1) * 512 - 2] == n && writes == std::vector<uint32_t>{BOOT_FILE},
+                  told[1], n);
+        }
+    }
+
+    // Test 32: whole Hi-Res pictures
+    {
+        std::vector<uint8_t> planes[3];
+        uint16_t v = 0;
+        for (auto& p : planes) {
+            p.resize(0x8000);
+            for (size_t i = 0; i < p.size(); i += 2) { v = row_random(v); p[i] = v & 0xFF; p[i + 1] = v >> 8; }
+        }
+        std::vector<uint32_t> shown[2];
+        std::vector<uint16_t> sums;
+        int cp = 0;
+        dut->hires_board = 1;
+        dut->monitor_sel = 0;
+        download(build_hires_bios());
+        for (int cyc = 0; cyc < 200000000 && cp != 3; cyc++) {
+            tick();
+            if (dut->ce_pix && dut->vga_de && (cp == 1 || cp == 2))
+                shown[cp - 1].push_back(dut->vga_r << 16 | dut->vga_g << 8 | dut->vga_b);
+            if (!dut->dbg_io_wr) continue;
+            if ((dut->dbg_bus_addr & 0xFFFF) == 0x0370) cp = dut->dbg_bus_data & 3;
+            if ((dut->dbg_bus_addr & 0xFFFF) == 0x0372) sums.push_back(dut->dbg_bus_data & 0xFFFF);
+        }
+        auto compare = [&](const char* name, int n) {
+            size_t bad = 0, first = 0;
+            for (size_t i = 0; i < 640 * 400; i++) {
+                int c = 0;
+                for (int p = 0; p < 3; p++) c |= (planes[p][i / 8] >> (7 - i % 8) & 1) << p;
+                const int irgb = HIRES_PALETTE[n][c], half = irgb & 8 ? 0x55 : 0;
+                const uint32_t want = ((irgb & 4 ? 0xAA : 0) + half) << 16 | ((irgb & 2 ? 0xAA : 0) + half) << 8 |
+                                      ((irgb & 1 ? 0xAA : 0) + half);
+                if ((i >= shown[n].size() || shown[n][i] != want) && !bad++) first = i;
+            }
+            check(name, cp == 3 && !bad && shown[n].size() == 640 * 400, bad, 0);
+            if (bad) printf("    %zu pixels captured, first difference x=%zu y=%zu\n", shown[n].size(), first % 640, first / 640);
+        };
+        compare("Hi-Res picture, 3 planes", 0);
+        for (int p = 0; p < 3; p++) {
+            for (int line = 0; line < HIRES_LINES; line++) {
+                uint8_t* b = &planes[p][(100 + 30 * p + line) * 80 + 10 + p];
+                b[0] = HIRES_FILL[p]; b[1] = ~b[1]; b[5] |= 0x18; b[8] &= 0xE7; b[11] ^= 0x0F; b[12] ^= 0xF1;
+            }
+        }
+        compare("Hi-Res picture, drawn on", 1);
+        int right = 0;
+        sums.resize(3);
+        for (int p = 0; p < 3; p++) right += sums[p] == rol_sum(planes[p].data(), 0x8000);
+        check("Hi-Res planes read back", right == 3, right, 3);
+    }
+
     delete dut;
     if (fails == 0) {
-        printf("\nALL 225 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 234 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);

@@ -15,7 +15,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 - [x] `rtl/tandy2k_kbd.sv`: PS/2 Set-2 → Tandy 2000 HLE scancode translator (`PIC1 IR0`).
 - [x] `rtl/tandy2k_clkmouse.sv`: SAB3019-compatible 4-register BCD RTC (Month/Date/Hours/Minutes with full rollover and masked readback, synced from MiSTer `RTC`) + 3-button PS/2 mouse adapter (`0x02FC-0x02FF`, `PIC1 IR2`).
 - [x] `rtl/tandy2k_ddram.sv`: Configurable 128 KB–896 KB system RAM in MiSTer DDR3.
-- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 225/225 passing full-system regression tests in `sim/tb_tandy2k.cpp`, plus 18/18 keyboard tests in `sim/tb_kbd.cpp`, 17/17 serial chip tests in `sim/tb_uart.cpp`, 22/22 floppy controller tests in `sim/tb_fdc.cpp` and 86/86 CPU speed tests in `sim/tb_cpu.cpp`.
+- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 234/234 passing full-system regression tests in `sim/tb_tandy2k.cpp`, plus 18/18 keyboard tests in `sim/tb_kbd.cpp`, 17/17 serial chip tests in `sim/tb_uart.cpp`, 22/22 floppy controller tests in `sim/tb_fdc.cpp` and 86/86 CPU speed tests in `sim/tb_cpu.cpp`.
 
 ## 2. MiSTer FPGA Build & Hardware Verification
 
@@ -93,7 +93,10 @@ Living checklist of completed baseline features and planned work across FPGA har
 
 ## 6. Verilator Simulator & Documentation (`sim/`, `Readme.md`)
 
-- [ ] Expand automated tests (`sim/tb_tandy2k.cpp` and headless runs) to cover formatted HD boot and Hi-Res frame rendering *(serial loopback, mouse packets `'M'`, `'A'` and `'B'`, idle status `0x70`, and SAB3019 Set/Read RTC round-trip added)*.
+- [x] Expand automated tests (`sim/tb_tandy2k.cpp` and headless runs) to cover formatted HD boot and Hi-Res frame rendering *(serial loopback, mouse packets `'M'`, `'A'` and `'B'`, idle status `0x70`, and SAB3019 Set/Read RTC round-trip added earlier)*.
+  - Hard disk boot: one test ROM formats three tracks of a 5 MB disk and writes a boot sector and a 20 KB system file across both heads and two cylinders. A second does the steps boot ROM 02.00.00 takes with drive A empty, and boots from it; the loaded file changes a sector on the disk, which must still be changed after a reset and a second boot. Tandy's own ROM and DOS are not in the project, so the tests use their own code.
+  - `sim/test_hdboot.sh` does the same with the real boot ROM and MS-DOS 2.11.02, if you have them: `HFORMAT C:/S/B/P`, boot from C:, `COPY` and `DIR`, checked through the printer output.
+  - Hi-Res: every pixel of two 640x400 pictures in eight colors, from noise in all three planes, then drawn on with byte and read-modify-write cycles, plus a checksum of each plane read back.
 - [ ] Add Dear ImGui enhancements:
   - Drive activity indicators (`led_fdd0`, `led_fdd1`, `led_hd`).
   - In-app blank 10 MB / 20 MB HD image creation.

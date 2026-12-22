@@ -109,11 +109,15 @@ tr -d '\000' < printer.txt | tr '\r' '\n' > listing.txt
 Requires `verilator` and `g++`. For the interactive SDL2 GUI simulator, install `libsdl2-dev` (and optionally `libpng-dev` and `pkg-config`):
 
 ```bash
-# Run the 18 keyboard, 17 serial chip, 22 floppy controller, 86 CPU speed and 225 automated full-system hardware regression tests
+# Run the 18 keyboard, 17 serial chip, 22 floppy controller, 86 CPU speed and 234 automated full-system hardware regression tests
 make -C sim test
 
 # Run the full-system tests with the CPU at its real 8 MHz speed, as on MiSTer
 make -C sim test-paced
+
+# Format a hard disk with MS-DOS and boot from it (needs the simulator below, and your own boot ROM and
+# MS-DOS 2.11.02 system disk; takes about 8 minutes)
+sim/test_hdboot.sh boot.rom dos211.imd
 
 # Build the interactive SDL2 + Dear ImGui Verilator simulator
 make -C sim sim
