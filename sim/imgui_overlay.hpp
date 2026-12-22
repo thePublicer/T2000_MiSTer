@@ -43,7 +43,7 @@ struct UiState {
     bool mouse_grabbed = false;
 
     // Video & Audio settings
-    int monitor_mode = 0;   // 0=CM-1 Color RGB, 1=VM-1 Green Mono, 2=Amber Mono
+    int monitor_mode = 0;   // 0=CM-1 Color RGB, 1=green tint, 2=amber tint, 3=VM-1
     bool aspect_4_3 = true;
     bool scanlines = false;
     bool fullscreen = false;
@@ -251,8 +251,9 @@ private:
 
     static const char *monitor_name(int mode) {
         switch (mode) {
-            case 1:  return "VM-1 Green";
+            case 1:  return "Green Mono";
             case 2:  return "Amber Mono";
+            case 3:  return "VM-1";
             default: return "CM-1 Color";
         }
     }
@@ -307,11 +308,14 @@ private:
                 if (ImGui::MenuItem("CM-1 Color RGB", nullptr, ui.monitor_mode == 0)) {
                     ui.monitor_mode = 0;
                 }
-                if (ImGui::MenuItem("VM-1 Green Monochrome", nullptr, ui.monitor_mode == 1)) {
+                if (ImGui::MenuItem("CM-1 Tinted Green", nullptr, ui.monitor_mode == 1)) {
                     ui.monitor_mode = 1;
                 }
-                if (ImGui::MenuItem("Amber Monochrome", nullptr, ui.monitor_mode == 2)) {
+                if (ImGui::MenuItem("CM-1 Tinted Amber", nullptr, ui.monitor_mode == 2)) {
                     ui.monitor_mode = 2;
+                }
+                if (ImGui::MenuItem("VM-1 Monochrome", nullptr, ui.monitor_mode == 3)) {
+                    ui.monitor_mode = 3;
                 }
                 ImGui::Separator();
                 ImGui::MenuItem("4:3 CRT Aspect Ratio", nullptr, &ui.aspect_4_3);

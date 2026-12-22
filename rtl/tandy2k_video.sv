@@ -20,7 +20,8 @@ module tandy2k_video (
     input  logic        clk,            // 56.000 MHz system clock
     input  logic        reset,
 
-    // Monitor: 0 (or 3) = color, 1 = green, 2 = amber
+    // Monitor: 0 = color (CM-1 on the Hi-Res board), 1 = the same tinted green, 2 = tinted amber,
+    // 3 = VM-1 (green, on the main board's monochrome connector)
     input  logic [1:0]  monitor_sel,
 
     // 1 = Hi-Res graphics board fitted. Only changes during reset
@@ -101,6 +102,12 @@ module tandy2k_video (
     logic [1:0] hires_en;   // 0x01A0 D5:D4. bit 1 (D5) = 1:graphics / 0:9007 text as palette source,
                             // bit 0 (D4) = graphics on/off (off forces plane data to 0 -> palette 08h)
 
+    // The CM-1 shows text or graphics, as D5 of 0x01A0 says; the two are never mixed. The VM-1 has its own
+    // switch (vidouts). With vidouts = 0 it shows the expansion bus, which carries Hi-Res plane 0 in
+    // graphics mode and the main board's text otherwise. So both monitors only differ in graphics mode.
+    wire        vm1       = (monitor_sel == 2'd3);
+    wire        show_gfx  = hires_en[1] && !(vm1 && vidouts);
+
     // Hi-Res status: bit 0=0 (board installed), bit 1=1 (3 planes). Nothing drives the bus without a
     // board, and the boot ROM and MS-DOS take FFh to mean that
     assign hires_status_rdata = hires_board ? 8'h02 : 8'hFF;
@@ -144,7 +151,7 @@ module tandy2k_video (
         logic [7:0] y;
         y = irgb_to_luma(raw);
         case (sel)
-            2'd1:    monitor_rgb24 = {(y >> 4) + (y >> 6), y, (y >> 3) + (y >> 5)};
+            2'd1, 2'd3: monitor_rgb24 = {(y >> 4) + (y >> 6), y, (y >> 3) + (y >> 5)};
             2'd2:    monitor_rgb24 = {y, (y >> 1) + (y >> 3) + (y >> 4), y >> 4};
             default: monitor_rgb24 = irgb_to_rgb24(raw);
         endcase
@@ -784,11 +791,11 @@ module tandy2k_video (
                 end
 
                 // Compute current pixel color
-                if (!active || page_blank || (!hires_en[1] && !vpac_started) || (!hires_board && !vidouts)) begin
+                if (!active || page_blank || (!show_gfx && !vpac_started) || (!hires_board && !vidouts)) begin
                     vga_r <= 8'h00;
                     vga_g <= 8'h00;
                     vga_b <= 8'h00;
-                end else if (hires_en[1]) begin
+                end else if (show_gfx) begin
                     // 3-plane 640x400 8-color Hi-Res mode
                     logic [2:0] hcol;
                     logic [23:0] rgb;
@@ -803,7 +810,7 @@ module tandy2k_video (
                     end
                     if (!hires_en[0])
                         hcol = 3'd0; // Graphics off: planes keep their data but are not displayed
-                    rgb   = monitor_rgb24(colpal[hcol], monitor_sel);
+                    rgb   = monitor_rgb24(vm1 ? {1'b0, {3{hcol[0]}}} : colpal[hcol], monitor_sel); // VM-1: half intensity
                     vga_r <= rgb[23:16];
                     vga_g <= rgb[15:8];
                     vga_b <= rgb[7:0];
@@ -856,7 +863,7 @@ module tandy2k_video (
                     // The palette is on the Hi-Res board. Without it, text goes straight to the
                     // monochrome connector in half or full intensity
                     pal_idx = {1'b1, intens, fg};
-                    rgb     = monitor_rgb24(hires_board ? colpal[pal_idx] : {fg && intens, {3{fg}}},
+                    rgb     = monitor_rgb24((hires_board && !vm1) ? colpal[pal_idx] : {fg && intens, {3{fg}}},
                                             monitor_sel);
                     vga_r  <= rgb[23:16];
                     vga_g  <= rgb[15:8];
@@ -900,7 +907,7 @@ module tandy2k_video (
                             vpac_frame_tmr <= 1'b0;
 
                             // Pre-fetch row 1 during row 0 display
-                            if (vpac_started && !hires_en[1] && !dma_disable) begin
+                            if (vpac_started && !show_gfx && !dma_disable) begin
                                 dma_state <= DMA_SETUP;
                                 dma_row   <= 8'd1;
                             end
@@ -920,7 +927,7 @@ module tandy2k_video (
                                 ctl_blank_mode <= vpac_regs[11][6];
                                 if (vpac_started && reg_tim_ok)
                                     nxt_tim <= reg_tim;
-                                if (vpac_started && !hires_en[1] && !dma_disable) begin
+                                if (vpac_started && !show_gfx && !dma_disable) begin
                                     dma_state <= DMA_SETUP;
                                     dma_row   <= 8'd0;
                                 end
@@ -944,7 +951,7 @@ module tandy2k_video (
 
                                     // Pre-fetch next row (row_idx + 2) into the now-free row buffer. Smooth
                                     // scroll shows parts of two rows, so it needs one row more
-                                    if (vpac_started && !hires_en[1] && !dma_disable &&
+                                    if (vpac_started && !show_gfx && !dma_disable &&
                                         ({1'b0, row_idx} + 9'd2 <= {1'b0, tim.last_row} + ((next_scroll != 5'd0) ? 9'd1 : 9'd0))) begin
                                         dma_state <= DMA_SETUP;
                                         dma_row   <= row_idx + 8'd2;

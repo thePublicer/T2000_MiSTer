@@ -54,7 +54,7 @@ module tandy2k_top #(
     input  logic        hdc_en,                 // 1 = Tandy 2000HD enabled
     input  logic        hires_board,            // 1 = Hi-Res graphics board fitted (sampled during reset)
     input  logic        speaker_mute,
-    input  logic [1:0]  monitor_sel,            // 0=Color, 1=Green, 2=Amber
+    input  logic [1:0]  monitor_sel,            // 0=Color, 1=Green, 2=Amber, 3=VM-1
 
     // External System RAM interface (active when USE_EXT_RAM=1, MiSTer DDR3)
     output logic        ext_ram_req,

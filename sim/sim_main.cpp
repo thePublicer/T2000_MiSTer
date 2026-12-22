@@ -18,7 +18,7 @@
 //    --no-audio                Disable SDL2 audio output
 //    --audio-rate <Hz>         Audio sample rate (default: 48000)
 //    --scale <N>               Initial window scale factor (default: 1)
-//    --monitor <color|green|amber>  Monitor phosphor mode (default: color)
+//    --monitor <color|green|amber|vm1>  Color picture, tinted, or the VM-1 connector (default: color)
 //    --scanlines               Enable CRT scanline overlay
 //    --grab-mouse              Capture mouse on startup
 //    --cycles <N>              Max clk_sys cycles (0 = unlimited in GUI)
@@ -740,7 +740,7 @@ void print_usage(const char *prog) {
         << "  --no-audio                Disable SDL2 audio\n"
         << "  --audio-rate <Hz>         Audio sample rate (default: 48000)\n"
         << "  --scale <N>               Initial window scale factor (default: 1)\n"
-        << "  --monitor <mode>          color (CM-1), green (VM-1), or amber\n"
+        << "  --monitor <mode>          color (CM-1), green or amber (the same, tinted), or vm1 (monochrome connector)\n"
         << "  --scanlines               Enable CRT scanline overlay\n"
         << "  --grab-mouse              Capture mouse immediately\n\n"
         << "Run Control & Output:\n"
@@ -873,8 +873,9 @@ int main(int argc, char **argv) {
             scale = std::max(1, std::atoi(need_val("--scale").c_str()));
         } else if (arg == "--monitor") {
             std::string m = need_val("--monitor");
-            if (m == "green" || m == "vm1") monitor_mode = 1;
+            if (m == "green") monitor_mode = 1;
             else if (m == "amber") monitor_mode = 2;
+            else if (m == "vm1") monitor_mode = 3;
             else monitor_mode = 0;
         } else if (arg == "--scanlines") {
             scanlines = true;

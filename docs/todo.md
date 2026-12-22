@@ -15,7 +15,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 - [x] `rtl/tandy2k_kbd.sv`: PS/2 Set-2 → Tandy 2000 HLE scancode translator (`PIC1 IR0`).
 - [x] `rtl/tandy2k_clkmouse.sv`: SAB3019-compatible 4-register BCD RTC (Month/Date/Hours/Minutes with full rollover and masked readback, synced from MiSTer `RTC`) + 3-button PS/2 mouse adapter (`0x02FC-0x02FF`, `PIC1 IR2`).
 - [x] `rtl/tandy2k_ddram.sv`: Configurable 128 KB–896 KB system RAM in MiSTer DDR3.
-- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 157/157 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
+- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 166/166 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
 
 ## 2. MiSTer FPGA Build & Hardware Verification
 
@@ -28,7 +28,7 @@ Living checklist of completed baseline features and planned work across FPGA har
   - USB/PS/2 keyboard and mouse input.
   - Speaker audio output and OSD mute toggle.
   - User Port RS-232 serial connectivity (`UART_RXD`/`UART_TXD` + flow control).
-- [x] Add monochrome monitor palette option (**Color / Green / Amber**) to the MiSTer OSD in `T2000.sv`. It tints the color picture inside the core; a real VM-1 instead shows the text or Hi-Res plane 0 directly (`vidouts`, see Section 3).
+- [x] Add monochrome monitor palette option (**Color / Green / Amber**) to the MiSTer OSD in `T2000.sv`. These tint the color picture; the fourth setting, **VM-1**, shows the monochrome connector instead (see Section 3).
 - [x] Add a Hi-Res graphics board install/remove toggle to the MiSTer OSD, applied at reset. Removed: status port reads `FFh`, `E0000h` times out, and text shows in half/full intensity without the palette. MS-DOS works; Flight Simulator does not check for the board and shows a blank screen.
 - [x] Audit `rtl/i8272_fdc.sv` mount persistence across OSD soft resets to match `rtl/tandy2k_hdc.sv`. Floppies used to be lost on every reset; they now stay mounted, with their write protection and geometry.
 
@@ -41,7 +41,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 - [x] Take the screen timing from VPAC registers R00h-R09h, between frames. Combinations with no room for blanking or sync are ignored, so that MiSTer always gets a picture. The cursor and blank skew bits (R06h) are assumed to match the hardware delay of two characters, as the boot ROM sets them.
 - [x] Implement page blank (R0Bh bit 6 = 1). It also blanks Hi-Res graphics and stops the board's address counter, as in the schematic.
 - [x] Implement the interlaced display modes (R0Bh bits 5:4): enhanced (`10`, every line in both fields) and normal (`11`, even and odd lines in separate fields, twice the rows). Vertical sync moves by half a line every other field, and `VGA_F1` tells the MiSTer scaler which field it is. No known Tandy 2000 software uses them. Not covered: an odd number of scan lines per row in normal interlace is rounded up to even.
-- [ ] Verify and implement simultaneous Hi-Res + Text overlay (`vidouts` mixing) against the Tandy 2000 schematics and Technical Reference Manual.
+- [x] Check how Hi-Res graphics and text combine, against the schematics and Technical Reference 9.3.5-9.3.6: they are never overlaid. The CM-1 shows one or the other (`01A0h` bit 5). The VM-1 has its own switch (`0101h` bit 7): main board text, or the expansion bus, which carries Hi-Res plane 0 in half intensity (`AINT` is grounded on the board) or, in text mode, the same text. The `VM-1` monitor setting shows this, including text on the VM-1 while the CM-1 shows graphics. MS-DOS sets the switch itself.
 - [ ] Run compatibility testing with remaining graphical Tandy 2000 software (GW-BASIC graphics, Lotus 1-2-3, Flight Simulator; DeskMate II and Windows 1.01 verified in Section 8).
 
 ## 4. Storage: Hard Disk (`rtl/tandy2k_hdc.sv`) & Floppy (`rtl/i8272_fdc.sv`)

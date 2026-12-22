@@ -56,7 +56,7 @@ localparam CONF_STR = {
 	"P2O[122:121],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
 	"P2O[6:4],Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
 	"P2O[9:8],Scanlines,None,25%,50%,75%;",
-	"P2O[18:17],Monitor,Color,Green,Amber;",
+	"P2O[18:17],Monitor,Color,Green,Amber,VM-1;",
 	"P2O[16],Speaker,Enabled,Muted;",
 	"-;",
 	"T[0],Reset;",

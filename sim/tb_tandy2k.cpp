@@ -27,6 +27,7 @@
 //   21. Printer output file: appending after used sectors, idle save, full sectors, paper out, new file
 //   22. Monitor setting: all 16 IRGB colors in color, green and amber
 //   23. Hi-Res board removed or installed: status, memory, text without a palette, change only at reset
+//       The CM-1 and VM-1 pictures for each setting of the graphics/text and VIDOUTS switches
 //   24. Mounted floppies, write protection and geometry survive a ROM download and a reset
 //
 //  The ROM reports through debug ports 0x034C-0x037E (unused PCS6* range, so they never time out)
@@ -896,8 +897,9 @@ static std::vector<uint8_t> build_test_bios() {
 
 // Test 23: a second, short ROM, run without and then with the Hi-Res graphics board. It reports the board
 // status (0x0372), the time and data of a read at E0000h (0x0368, 0x036A), then shows three frames,
-// each starting with a checkpoint: Hi-Res mode selected, text mode, and VIDOUTS = 0.
-static std::vector<uint8_t> build_board_bios() {
+// each starting with a checkpoint: Hi-Res mode selected, text mode, and VIDOUTS = 0. With the board, also
+// graphics and graphics off with VIDOUTS = 0. Planes 0-2 hold 8 dots each of 101b and 110b in turn.
+static std::vector<uint8_t> build_board_bios(bool board) {
     std::vector<uint8_t> rom(8192, 0xFF);
     size_t pc = 0;
     auto out8 = [&](uint16_t port, uint8_t v) {
@@ -931,6 +933,18 @@ static std::vector<uint8_t> build_board_bios() {
         mov_ax_imm(rom, pc, static_cast<uint16_t>(attr << 8));
         emit8(rom, pc, 0xAB);                       // stosw
     }
+    if (board) {                                    // Without it, each write would time out
+        const uint16_t words[3] = {0x00FF, 0xFF00, 0xFFFF};
+        mov_ax_imm(rom, pc, 0xE000); mov_es_ax(rom, pc);
+        for (int plane = 0; plane < 3; plane++) {
+            out8(0x01A0, static_cast<uint8_t>(1 << plane));
+            mov_ax_imm(rom, pc, words[plane]);
+            mov_cx_imm(rom, pc, 640);               // 16 lines
+            emit8(rom, pc, 0x31); emit8(rom, pc, 0xFF); // xor di, di
+            emit8(rom, pc, 0xF3); emit8(rom, pc, 0xAB); // rep stosw
+        }
+    }
+    out8(0x0180, 0x01);                             // Shown on the CM-1 with graphics off
     out8(0x01A0, 0x30);
     next_frame();
     report_checkpoint(rom, pc, 1); next_frame();
@@ -938,7 +952,11 @@ static std::vector<uint8_t> build_board_bios() {
     report_checkpoint(rom, pc, 2); next_frame();
     out8(0x0101, 0x43);
     report_checkpoint(rom, pc, 3); next_frame();
-    report_checkpoint(rom, pc, 4);
+    out8(0x01A0, 0x30);
+    report_checkpoint(rom, pc, 4); next_frame();
+    out8(0x01A0, 0x20);
+    report_checkpoint(rom, pc, 5); next_frame();
+    report_checkpoint(rom, pc, 6);
     hlt(rom, pc);
     size_t rv = 0x1FF0;
     emit8(rom, rv, 0xEA); emit16(rom, rv, 0x0000); emit16(rom, rv, 0xFE00);
@@ -1595,13 +1613,13 @@ int main(int argc, char** argv) {
         // is written just before the port 0x036E report, so only the first pass is sampled
         if (mon_color >= 0) {
             const int t = cyc - mon_start;
-            if (last_cp == 0x0014 && dut->ce_pix && dut->vga_de && t < 4000 && t % 1000 >= 50) {
+            if (last_cp == 0x0014 && dut->ce_pix && dut->vga_de && t < 3000 && t % 1000 >= 50) {
                 const uint32_t rgb = (dut->vga_r << 16) | (dut->vga_g << 8) | dut->vga_b;
                 MonSample& m = mon[dut->monitor_sel][mon_color];
                 if (m.pixels++ == 0) m.rgb = rgb;
                 else if (m.rgb != rgb) m.steady = false;
             }
-            dut->monitor_sel = (last_cp == 0x0014) ? (t / 1000) % 4 : 0;
+            dut->monitor_sel = (last_cp == 0x0014) ? (t / 1000) % 3 : 0;
         }
 
         if (dut->sd_wr & 0x4) hd1_writes++;
@@ -1940,8 +1958,8 @@ int main(int argc, char** argv) {
     }
 
     // Expected colors, worked out here from the IRGB value; the tints may be off by rounding
-    const char* mon_names[4] = {"Monitor: color", "Monitor: green", "Monitor: amber", "Monitor: unused setting is color"};
-    for (int sel = 0; sel < 4; sel++) {
+    const char* mon_names[3] = {"Monitor: color", "Monitor: green", "Monitor: amber"};
+    for (int sel = 0; sel < 3; sel++) {
         int good = 0;
         for (int c = 0; c < 16; c++) {
             const double half = (c & 8) ? 85 : 0;
@@ -1954,7 +1972,7 @@ int main(int argc, char** argv) {
             bool ok = m.pixels >= 100 && m.steady;
             for (int i = 0; i < 3; i++) {
                 const double off = rgb[i] - ((m.rgb >> (16 - 8 * i)) & 0xFF);
-                if (off > 4 || off < -4 || ((sel % 3) == 0 && off != 0)) ok = false;
+                if (off > 4 || off < -4 || (sel == 0 && off != 0)) ok = false;
             }
             if (ok) good++;
             else printf("    monitor %d color %X: %06X, %d pixels, steady=%d\n", sel, c, m.rgb, m.pixels, m.steady);
@@ -1963,15 +1981,18 @@ int main(int argc, char** argv) {
     }
 
     // Test 23: Hi-Res board removed (pass 0) and installed (pass 1)
-    for (int board = 0; board < 2; board++) {
+    // on the CM-1, then again on the VM-1
+    for (int run = 0; run < 4; run++) {
+        const int  board = run & 1;
+        const bool vm1   = run >= 2;
         const uint32_t MIXED = 0xFFFFFFFF;
-        uint32_t color[5][4] = {};
+        uint32_t color[8][4] = {};
         uint32_t status = 0xDEAD, data = 0xDEAD;
         int cp = 0, start = 0, wait = 0, x = 0, y = 0;
-        dut->monitor_sel = 0;
+        dut->monitor_sel = vm1 ? 3 : 0;
         dut->hires_board = board;
-        download(build_board_bios());
-        for (int cyc = 0; cyc < 8000000 && cp < 4; cyc++) {
+        download(build_board_bios(board != 0));
+        for (int cyc = 0; cyc < 12000000 && cp < 6; cyc++) {
             tick();
             if (dut->ce_pix && dut->vga_de) {
                 if (y < 16 && x < 32) {
@@ -1995,17 +2016,35 @@ int main(int argc, char** argv) {
             }
             if (cp == 1) dut->hires_board = !board; // Must have no effect until the next reset
         }
-        const std::string who = board ? "Hi-Res board in: " : "Hi-Res board out: ";
+        const std::string who = std::string(vm1 ? "VM-1, " : "") + (board ? "Hi-Res board in: " : "Hi-Res board out: ");
         auto cells = [&](const char* name, int f, std::vector<uint32_t> want) {
             int good = 0;
             for (int i = 0; i < 4; i++) good += (color[f][i] == want[i]);
-            check((who + name).c_str(), cp == 4 && good == 4, good, 4);
+            check((who + name).c_str(), cp == 6 && good == 4, good, 4);
             if (good != 4) printf("    %06X %06X %06X %06X\n", color[f][0], color[f][1], color[f][2], color[f][3]);
         };
+        if (vm1) {
+            // Text in half and full intensity, whatever the palette holds. Plane 0 in half intensity
+            const uint32_t HALF = 0x0CAA1A, FULL = 0x12FF26;
+            if (board) {
+                cells("text beside graphics",     1, {HALF, FULL, 0, 0});
+                cells("text on both",             2, {HALF, FULL, 0, 0});
+                cells("text from expansion bus",  3, {HALF, FULL, 0, 0});
+                cells("graphics is plane 0",      4, {HALF, 0, HALF, 0});
+                cells("graphics off",             5, {0, 0, 0, 0});
+            } else {
+                cells("text",                     2, {HALF, FULL, 0, 0});
+                cells("VIDOUTS=0 is blank",       3, {0, 0, 0, 0});
+            }
+            continue;
+        }
         check((who + "status").c_str(), status == (board ? 0x02u : 0xFFu), status, board ? 0x02 : 0xFF);
         check((who + "E0000h memory").c_str(),
               data == (board ? 0xA55Au : 0xFFFFu) && (wait > 5000) == !board, data, board ? 0xA55A : 0xFFFF);
         if (board) {
+            cells("graphics, no text",  1, {0xFF5555, 0x00AA00, 0xFF5555, 0x00AA00});
+            cells("graphics, VIDOUTS=0", 4, {0xFF5555, 0x00AA00, 0xFF5555, 0x00AA00});
+            cells("graphics off",       5, {0x0000AA, 0x0000AA, 0x0000AA, 0x0000AA});
             cells("palette text",       2, {0xFF5555, 0xFFFF55, 0x0000AA, 0x00AA00});
             cells("VIDOUTS no effect",  3, {0xFF5555, 0xFFFF55, 0x0000AA, 0x00AA00});
         } else {
@@ -2014,6 +2053,7 @@ int main(int argc, char** argv) {
             cells("VIDOUTS=0 is blank", 3, {0, 0, 0, 0});
         }
     }
+    dut->monitor_sel = 0;
 
     // Test 24: A: is the 720 KB disk mounted at the start of the run, before several resets
     auto mount_b = [&](uint64_t size) {
@@ -2195,7 +2235,7 @@ int main(int argc, char** argv) {
 
     delete dut;
     if (fails == 0) {
-        printf("\nALL 157 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 166 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);
