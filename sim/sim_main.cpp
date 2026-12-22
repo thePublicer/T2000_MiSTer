@@ -7,7 +7,7 @@
 //    --fdd0 <file>             Mount Floppy A: (.img/.dsk or .imd)
 //    --fdd1 <file>             Mount Floppy B: (.img/.dsk or .imd)
 //    --fdd0-ro / --fdd1-ro     Mount Floppy A:/B: read-only
-//    --hdd <file>              Mount WD1010 Hard Disk C: (10 MB / 20 MB raw)
+//    --hdd <file>              Mount WD1010 Hard Disk C: (raw image, 5 to 30 MB)
 //    --hdd-ro                  Mount Hard Disk C: read-only
 //    --hdd2 <file> / --hdd2-ro  Second hard disk, D:
 //    --ram <128..896>          System RAM size in KB (default: 768)
@@ -727,9 +727,9 @@ void print_usage(const char *prog) {
         << "  --fdd0 <file>             Mount Floppy A: (.img/.dsk or .imd)\n"
         << "  --fdd1 <file>             Mount Floppy B: (.img/.dsk or .imd)\n"
         << "  --fdd0-ro / --fdd1-ro     Mount Floppy A:/B: read-only\n"
-        << "  --hdd <file>              Mount WD1010 Hard Disk C: (10 MB / 20 MB raw)\n"
+        << "  --hdd <file>              Mount WD1010 Hard Disk C: (raw image, 5 to 30 MB)\n"
         << "  --hdd-ro                  Mount Hard Disk C: read-only\n"
-        << "  --hdd2 <file>             Mount second Hard Disk D: (10 MB / 20 MB raw)\n"
+        << "  --hdd2 <file>             Mount second Hard Disk D: (raw image, 5 to 30 MB)\n"
         << "  --hdd2-ro                 Mount Hard Disk D: read-only\n"
         << "  --ram <KB>                RAM size: 128,256,384,512,640,768,896 (default: 768)\n"
         << "  --no-hdc                  Disable Tandy 2000HD WD1010 HDC\n"

@@ -30,6 +30,7 @@
 //       The CM-1 and VM-1 pictures for each setting of the graphics/text and VIDOUTS switches
 //   24. Mounted floppies, write protection and geometry survive a ROM download and a reset
 //       An empty floppy drive answers every command with Not Ready
+//   28. Hard disk geometry for each supported image size
 //   27. Floppy format and write: data, sector order, IDs that do not fit the disk, write protection
 //   26. WD1010 DMA and multi-sector reads and writes: data, registers, end of track, interrupts and BUSY
 //
@@ -1205,6 +1206,48 @@ static std::vector<uint8_t> build_hdc_bios() {
     }
     pause();
     report(0x0060); report(0x027E);
+    report_checkpoint(rom, pc, 1);
+    hlt(rom, pc);
+    size_t rv = 0x1FF0;
+    emit8(rom, rv, 0xEA); emit16(rom, rv, 0x0000); emit16(rom, rv, 0xFE00);
+    return rom;
+}
+
+// Test 28: hard disk geometry from the image size. Port 0x0352 has the bench mount the case. Read the drive's last
+// sector, then the sector one head and one cylinder further, and report the error register after each.
+struct HdGeo { const char* name; uint64_t size; uint16_t cyls; uint8_t heads; };
+static const HdGeo HD_GEOS[] = {
+    {"HDC geometry, 5 MB",             5326848,  306, 2},
+    {"HDC geometry, 15 MB",            15980544, 306, 6},
+    {"HDC geometry, 20 MB, 8 heads",   21307392, 306, 8},
+    {"HDC geometry, 30 MB",            32117760, 615, 6},
+    {"HDC geometry, 20 MB",            21411840, 615, 4},
+    {"HDC geometry, other small size", 12000000, 306, 4},
+    {"HDC geometry, 10 MB",            10653696, 306, 4}, // Last: stays mounted
+};
+constexpr int HD_GEO_COUNT = sizeof(HD_GEOS) / sizeof(HD_GEOS[0]);
+
+static std::vector<uint8_t> build_hd_geo_bios() {
+    std::vector<uint8_t> rom(8192, 0xFF);
+    size_t pc = 0;
+    auto out8 = [&](uint16_t port, uint8_t v) { mov_dx_imm(rom, pc, port); mov_ax_imm(rom, pc, v); out_dx_al(rom, pc); };
+    cli(rom, pc);
+    for (int i = 0; i < HD_GEO_COUNT; i++) {
+        const HdGeo& g = HD_GEOS[i];
+        out8(0x0352, i);
+        for (int n = 0; n < 3; n++) {
+            const uint16_t cyl  = g.cyls - (n < 2);
+            const uint8_t  head = (n == 1) ? g.heads : g.heads - 1;
+            if (head > 7) continue;                 // SDH has three head bits
+            out8(0x026C, 0);
+            out8(0x0274, 1); out8(0x0276, 17); out8(0x0278, cyl & 0xFF); out8(0x027A, cyl >> 8);
+            out8(0x027C, 0x20 | head); out8(0x027E, 0x20);
+            mov_cx_imm(rom, pc, 3000); emit8(rom, pc, 0xE2); emit8(rom, pc, 0xFE); // loop $
+            mov_dx_imm(rom, pc, 0x0272); in_al_dx(rom, pc);
+            mov_dx_imm(rom, pc, 0x0354); out_dx_al(rom, pc);
+        }
+    }
+    out8(0x026C, 0);
     report_checkpoint(rom, pc, 1);
     hlt(rom, pc);
     size_t rv = 0x1FF0;
@@ -2431,6 +2474,45 @@ int main(int argc, char** argv) {
         seq("HDC write of 2 sectors stays busy",  20, {0x00, 0xD8, 0x00, 0xD8, 0x40, 0x50});
     }
 
+    // Test 28: hard disk geometry from the image size
+    {
+        std::vector<std::vector<uint8_t>>  errs(HD_GEO_COUNT);
+        std::vector<std::vector<uint32_t>> reads(HD_GEO_COUNT);
+        int  at = -1, ack = 0;
+        bool done = false;
+        download(build_hd_geo_bios());
+        for (int cyc = 0; cyc < 30000000 && !done; cyc++) {
+            tick();
+            if (dut->dbg_io_wr) {
+                const uint32_t port = dut->dbg_bus_addr & 0xFFFF;
+                if (port == 0x0352) {
+                    at = (dut->dbg_bus_data & 0xFF) % HD_GEO_COUNT;
+                    dut->img_size     = HD_GEOS[at].size;
+                    dut->img_readonly = 0;
+                    dut->img_mounted  = 0x4;
+                    tick();
+                    dut->img_mounted  = 0;
+                }
+                if (port == 0x0354 && at >= 0) errs[at].push_back(dut->dbg_bus_data & 0xFF);
+                if (port == 0x0370) done = true;
+            }
+            if (ack > 0) {
+                if (--ack == 0) dut->sd_ack = 0;
+            } else if ((dut->sd_rd & 0x4) && at >= 0) {
+                reads[at].push_back(dut->sd_lba2);
+                dut->sd_ack = 0x4;
+                ack = 16;
+            }
+        }
+        for (int i = 0; i < HD_GEO_COUNT; i++) {
+            const HdGeo& g = HD_GEOS[i];
+            const uint32_t last = g.cyls * g.heads * 17 - 1, got = reads[i].empty() ? 0 : reads[i][0];
+            const std::vector<uint8_t> want = (g.heads == 8) ? std::vector<uint8_t>{0x00, 0x10}
+                                                             : std::vector<uint8_t>{0x00, 0x10, 0x10};
+            check(g.name, done && errs[i] == want && reads[i].size() == 1 && got == last, got, last);
+        }
+    }
+
     // Test 27: floppy format and write
     {
         std::vector<uint8_t> got;
@@ -2645,7 +2727,7 @@ int main(int argc, char** argv) {
 
     delete dut;
     if (fails == 0) {
-        printf("\nALL 204 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 211 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);

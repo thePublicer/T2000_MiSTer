@@ -18,7 +18,7 @@
 //  Storage:   MiSTer hps_io virtual drives 2 and 3 (512-byte sectors)
 //  Drives:    SDH bits [4:3] select drive 0 (internal, C:) or 1 (external, D:). The board has
 //             connectors for these two only, so drives 2 and 3 are never ready.
-//  Default geometry: Tandon TM502 (306 cyls x 4 heads x 17 spt = 10 MB)
+//  Geometry:  set by the image size; default Tandon TM502 (306 cyls x 4 heads x 17 spt = 10 MB)
 //============================================================================
 
 `default_nettype none
@@ -80,8 +80,8 @@ module tandy2k_hdc (
     // Drive geometry & mount status (persists across CPU/OSD reset)
     logic [1:0]  mounted   = 2'b00;
     logic [1:0]  readonly  = 2'b00;
-    logic [1:0]  is_20mb   = 2'b00;
-    localparam logic [3:0] num_heads = 4'd4;
+    logic [9:0]  drv_cyls  [0:1] = '{10'd306, 10'd306};
+    logic [3:0]  drv_heads [0:1] = '{4'd4, 4'd4};
     localparam logic [5:0] spt       = 6'd17;
 
     // WD1010 Task File registers
@@ -120,7 +120,8 @@ module tandy2k_hdc (
     wire [1:0]  sel_drive = reg_sdh[4:3];
     wire [2:0]  sel_head  = reg_sdh[2:0];
     wire [15:0] sel_cyl   = {reg_cylhi, reg_cyllo};
-    wire [15:0] max_cyls  = is_20mb[sel_drive[0]] ? 16'd615 : 16'd306;
+    wire [15:0] max_cyls  = {6'd0, drv_cyls[sel_drive[0]]};
+    wire [3:0]  num_heads = drv_heads[sel_drive[0]];
     wire        drv_ready = hdc_en && !sel_drive[1] && mounted[sel_drive[0]];
     wire        trk_valid = (sel_cyl < max_cyls) && ({1'b0, sel_head} < num_heads);
     wire        id_valid  = trk_valid && (reg_secnum != 8'd0) && (reg_secnum <= {2'b00, spt});
@@ -173,14 +174,23 @@ module tandy2k_hdc (
     /* verilator lint_on UNUSEDSIGNAL */
 
     // Mount / unmount virtual hard disks (persists across CPU/OSD reset)
-    // Tandon TM502 (10 MB = 306x4x17) or 20 MB (615x4x17)
+    // Other sizes: 10 MB up to 12,000,000 bytes, 20 MB above. MS-DOS HFORMAT /P takes up to 8 heads and 33 MB
     always_ff @(posedge clk) begin
         for (int d = 0; d < 2; d++) begin
             if (img_mounted[d]) begin
                 mounted[d] <= (img_size != 64'd0);
                 if (img_size != 64'd0) begin
                     readonly[d] <= img_readonly;
-                    is_20mb[d]  <= (img_size > 64'd12000000);
+                    case (img_size)
+                        64'd5326848:  begin drv_cyls[d] <= 10'd306; drv_heads[d] <= 4'd2; end // 5 MB (306x2x17)
+                        64'd15980544: begin drv_cyls[d] <= 10'd306; drv_heads[d] <= 4'd6; end // 15 MB (306x6x17)
+                        64'd21307392: begin drv_cyls[d] <= 10'd306; drv_heads[d] <= 4'd8; end // 20 MB (306x8x17)
+                        64'd32117760: begin drv_cyls[d] <= 10'd615; drv_heads[d] <= 4'd6; end // 30 MB (615x6x17)
+                        default: begin
+                            drv_cyls[d]  <= (img_size > 64'd12000000) ? 10'd615 : 10'd306;
+                            drv_heads[d] <= 4'd4;
+                        end
+                    endcase
                 end
             end
         end
