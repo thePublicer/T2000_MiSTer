@@ -30,6 +30,7 @@
 //       The CM-1 and VM-1 pictures for each setting of the graphics/text and VIDOUTS switches
 //   24. Mounted floppies, write protection and geometry survive a ROM download and a reset
 //       An empty floppy drive answers every command with Not Ready
+//   26. WD1010 DMA and multi-sector reads and writes: data, registers, end of track, interrupts and BUSY
 //
 //  The ROM reports through debug ports 0x034C-0x037E (unused PCS6* range, so they never time out)
 //============================================================================
@@ -1018,6 +1019,99 @@ static std::vector<uint8_t> build_empty_drive_bios() {
         mov_dx_imm(rom, pc, 0x035C); out_dx_al(rom, pc);
         fdc_recv(rom, pc);
     }
+    hlt(rom, pc);
+    size_t rv = 0x1FF0;
+    emit8(rom, rv, 0xEA); emit16(rom, rv, 0x0000); emit16(rom, rv, 0xFE00);
+    return rom;
+}
+
+// Test 26: WD1010 DMA (channel 3 of the DMA mux, to 80186 DMA channel 1) and multi-sector transfers on drive 0.
+// Read commands with bit 3 set interrupt after the last byte has been transferred, not when it is ready.
+struct HdcCase {
+    const char* name;
+    uint8_t  cmd;
+    uint16_t cyl;
+    uint8_t  head, sec, cnt;
+    uint16_t tc;                                    // Bytes the DMA channel may move
+    uint8_t  sts, err, end_cnt, end_sec;            // Expected registers; head and cylinder never change
+    uint16_t end_tc;
+};
+static const HdcCase HDC_CASES[] = {
+    {"HDC DMA read, 4 sectors",          0x2C, 2, 1, 3,  4, 2048,   0x50, 0x00, 0x00, 7,  0},
+    {"HDC DMA write, 4 sectors",         0x34, 3, 2, 5,  4, 2048,   0x50, 0x00, 0x00, 9,  0},
+    {"HDC DMA read, count ends first",   0x2C, 0, 0, 1,  3, 2048,   0x50, 0x00, 0x00, 4,  512},
+    {"HDC DMA read past end of track",   0x2C, 5, 0, 16, 4, 4096,   0x51, 0x10, 0x02, 18, 3072},
+    {"HDC DMA write past end of track",  0x34, 6, 3, 16, 3, 4096,   0x51, 0x10, 0x01, 18, 2560},
+    {"HDC count 0 is 256 sectors",       0x2C, 7, 1, 1,  0, 0xFFFF, 0x51, 0x10, 0xEF, 18, 0xFFFF - 17 * 512},
+    {"HDC DMA read, 1 sector",           0x28, 8, 0, 2,  1, 512,    0x50, 0x00, 0x00, 2,  0},
+    {"HDC read of sector 18",            0x2C, 0, 0, 18, 1, 512,    0x51, 0x10, 0x01, 18, 512},
+    {"HDC write of sector 18",           0x34, 0, 0, 18, 1, 512,    0x51, 0x10, 0x01, 18, 0},
+};
+constexpr int HDC_CASE_COUNT = sizeof(HDC_CASES) / sizeof(HDC_CASES[0]);
+
+static std::vector<uint8_t> build_hdc_bios() {
+    std::vector<uint8_t> rom(8192, 0xFF);
+    size_t pc = 0;
+    auto out8  = [&](uint16_t port, uint8_t v) { mov_dx_imm(rom, pc, port); mov_ax_imm(rom, pc, v); out_dx_al(rom, pc); };
+    auto out16 = [&](uint16_t port, uint16_t v) { mov_dx_imm(rom, pc, port); mov_ax_imm(rom, pc, v); out_dx_ax(rom, pc); };
+    auto report = [&](uint16_t port) {
+        mov_dx_imm(rom, pc, port); in_al_dx(rom, pc);
+        mov_dx_imm(rom, pc, 0x0354); out_dx_al(rom, pc);
+    };
+    auto pause = [&]() { mov_cx_imm(rom, pc, 3000); emit8(rom, pc, 0xE2); emit8(rom, pc, 0xFE); }; // loop $
+    auto regs = [&](uint8_t cmd, uint16_t cyl, uint8_t head, uint8_t sec, uint8_t cnt) {
+        out8(0x0274, cnt); out8(0x0276, sec); out8(0x0278, cyl & 0xFF); out8(0x027A, cyl >> 8);
+        out8(0x027C, 0x20 | head); out8(0x027E, cmd);
+    };
+    cli(rom, pc);
+    out8(0x0060, 0x1B); out8(0x0062, 0x40); out8(0x0062, 0x01); out8(0x0062, 0xFF); // PIC0 level mode: IRR follows INTRQ
+    out8(0x0002, 0x88);                             // DMA mux: channel 3 to DRQ1
+    for (const HdcCase& c : HDC_CASES) {
+        const bool wr = (c.cmd & 0xF0) == 0x30;
+        out8(0x026C, 0);
+        out16(wr ? 0xFFD0 : 0xFFD4, 0x0000); out16(wr ? 0xFFD2 : 0xFFD6, 0x0001); // Memory at 10000h
+        out16(wr ? 0xFFD4 : 0xFFD0, 0x0270); out16(wr ? 0xFFD6 : 0xFFD2, 0x0000);
+        out16(0xFFD8, c.tc);
+        out16(0xFFDA, wr ? 0x16A6 : 0xA266);        // Bytes, synchronized, stop at terminal count
+        regs(c.cmd, c.cyl, c.head, c.sec, c.cnt);
+        mov_cx_imm(rom, pc, 0);                     // Wait for the interrupt, up to 65536 reads
+        size_t poll = pc;
+        in_al_imm(rom, pc, 0x60);
+        emit8(rom, pc, 0xA8); emit8(rom, pc, 0x40); // test al, 0x40
+        emit8(rom, pc, 0xE1); emit8(rom, pc, static_cast<uint8_t>(poll - (pc + 1))); // loope poll
+        for (uint16_t port : {0x027E, 0x0272, 0x0274, 0x0276, 0x027C, 0x0278}) report(port);
+        mov_dx_imm(rom, pc, 0xFFD8); emit8(rom, pc, 0xED);                           // in ax, dx
+        mov_dx_imm(rom, pc, 0x0356); out_dx_ax(rom, pc);
+        out16(0xFFDA, 0x0004);                      // Stop the channel
+    }
+    out8(0x0002, 0x00);
+    // Programmed I/O: the interrupt and status when each sector is ready, then after the last one
+    for (int i = 0; i < 4; i++) {
+        static const uint8_t cmds[4] = {0x20, 0x28, 0x24, 0x2C};
+        out8(0x026C, 0);
+        regs(cmds[i], 1, 0, 1, 2);
+        for (int n = 0; n < (i < 2 ? 1 : 2); n++) {
+            pause();
+            report(0x0060); report(0x027E);
+            mov_cx_imm(rom, pc, 512);
+            mov_dx_imm(rom, pc, 0x0270);
+            emit8(rom, pc, 0xEC); emit8(rom, pc, 0xE2); emit8(rom, pc, 0xFD); // in al, dx; loop
+        }
+        pause();
+        report(0x0060); report(0x027E);
+    }
+    out8(0x026C, 0);
+    regs(0x34, 1, 0, 1, 2);                         // Write of 2 sectors stays busy until the end
+    for (int n = 0; n < 2; n++) {
+        pause();
+        report(0x0060); report(0x027E);
+        mov_cx_imm(rom, pc, 512);
+        mov_dx_imm(rom, pc, 0x0270);
+        emit8(rom, pc, 0xEE); emit8(rom, pc, 0xE2); emit8(rom, pc, 0xFD); // out dx, al; loop
+    }
+    pause();
+    report(0x0060); report(0x027E);
+    report_checkpoint(rom, pc, 1);
     hlt(rom, pc);
     size_t rv = 0x1FF0;
     emit8(rom, rv, 0xEA); emit16(rom, rv, 0x0000); emit16(rom, rv, 0xFE00);
@@ -2161,6 +2255,88 @@ int main(int argc, char** argv) {
         pair("Floppy removed, then inserted",   16, 0xC8, 0xC0);
     }
 
+    // Test 26: WD1010 DMA and multi-sector transfers. Every byte on the disk depends on its sector and position
+    {
+        auto lba  = [](int c, int h, int sec) { return (c * 4 + h) * 17 + sec - 1; };
+        auto data = [](uint32_t l, int i) { return static_cast<uint8_t>(l * 7 + i * 3 + (i >> 8) * 5); };
+        std::vector<uint8_t> got;
+        std::vector<uint16_t> tcs;
+        std::vector<std::pair<uint32_t, std::vector<uint8_t>>> writes;
+        int  idx = -1;
+        bool wr = false, sample = false, done = false;
+        uint32_t cur = 0;
+        download(build_hdc_bios());
+        for (int cyc = 0; cyc < 60000000 && !done; cyc++) {
+            tick();
+            if (dut->dbg_io_wr) {
+                const uint32_t port = dut->dbg_bus_addr & 0xFFFF;
+                if (port == 0x0354) got.push_back(dut->dbg_bus_data & 0xFF);
+                if (port == 0x0356) tcs.push_back(dut->dbg_bus_data & 0xFFFF);
+                if (port == 0x0370) done = true;
+            }
+            if (idx < 0) {
+                if (!((dut->sd_rd | dut->sd_wr) & 0x4)) continue;
+                wr = dut->sd_wr & 0x4;
+                cur = dut->sd_lba2;
+                idx = 0;
+                sample = false;
+                dut->sd_ack = 0x4;
+                if (wr) writes.push_back({cur, {}});
+            } else if (idx == 512) {
+                dut->sd_buff_wr = 0;
+                dut->sd_ack = 0;
+                idx = -1;
+            } else if (!wr) {
+                dut->sd_buff_addr = idx;
+                dut->sd_buff_dout = data(cur, idx++);
+                dut->sd_buff_wr = 1;
+            } else {
+                dut->sd_buff_addr = idx;
+                if (sample) { writes.back().second.push_back(dut->sd_buff_din2); idx++; }
+                sample = !sample;
+            }
+        }
+        const size_t pio = HDC_CASE_COUNT * 6;
+        const bool ok = done && got.size() == pio + 26 && tcs.size() == size_t(HDC_CASE_COUNT);
+        got.resize(pio + 26, 0xEE);
+        tcs.resize(HDC_CASE_COUNT, 0xEEEE);
+        for (int i = 0; i < HDC_CASE_COUNT; i++) {
+            const HdcCase& c = HDC_CASES[i];
+            const uint8_t want[6] = {c.sts, c.err, c.end_cnt, c.end_sec, uint8_t(0x20 | c.head), uint8_t(c.cyl)};
+            const uint8_t* g = &got[i * 6];
+            const bool good = ok && std::equal(want, want + 6, g) && tcs[i] == c.end_tc;
+            check(c.name, good, g[0] << 8 | g[1], c.sts << 8 | c.err);
+            if (!good) printf("    count %02X (%02X), sector %d (%d), SDH %02X (%02X), cylinder %d (%d), DMA left %d (%d)\n",
+                              g[2], want[2], g[3], want[3], g[4], want[4], g[5], want[5], tcs[i], c.end_tc);
+        }
+        // The first write repeats the 4 sectors read before it, the second the 2 read from the end of a track
+        const std::vector<std::pair<int, int>> moves = {
+            {lba(2, 1, 3), lba(3, 2, 5)}, {lba(2, 1, 4), lba(3, 2, 6)}, {lba(2, 1, 5), lba(3, 2, 7)},
+            {lba(2, 1, 6), lba(3, 2, 8)}, {lba(5, 0, 16), lba(6, 3, 16)}, {lba(5, 0, 17), lba(6, 3, 17)}};
+        int right = 0;
+        for (size_t i = 0; i < moves.size() && i < writes.size(); i++) {
+            bool same = writes[i].first == uint32_t(moves[i].second) && writes[i].second.size() == 512;
+            for (int b = 0; same && b < 512; b++) same = writes[i].second[b] == data(moves[i].first, b);
+            right += same;
+        }
+        check("HDC DMA data and sector order", right == 6 && writes.size() == 8, right, 6);
+        // Pairs of interrupt request and status. DRQ = 08h, BUSY = 80h; the last pair is after the transfer
+        auto seq = [&](const char* name, size_t at, std::vector<uint8_t> want) {
+            size_t good = 0;
+            for (size_t i = 0; i < want.size(); i++) good += (got[pio + at + i] & (i % 2 ? 0xF9 : 0x40)) == want[i];
+            check(name, ok && good == want.size(), good, want.size());
+            if (good != want.size()) {
+                for (size_t i = 0; i < want.size(); i++) printf("    %02X (%02X)", got[pio + at + i], want[i]);
+                printf("\n");
+            }
+        };
+        seq("HDC read interrupt, 1 sector",       0,  {0x40, 0x58, 0x00, 0x50});
+        seq("HDC DMA mode interrupt, 1 sector",   4,  {0x00, 0x58, 0x40, 0x50});
+        seq("HDC read interrupt, 2 sectors",      8,  {0x40, 0x58, 0x40, 0x58, 0x00, 0x50});
+        seq("HDC DMA mode interrupt, 2 sectors",  14, {0x00, 0x58, 0x00, 0x58, 0x40, 0x50});
+        seq("HDC write of 2 sectors stays busy",  20, {0x00, 0xD8, 0x00, 0xD8, 0x40, 0x50});
+    }
+
     // Test 25: CRT9007 addressing modes and sequential breaks
     {
         uint8_t shown[ADDR_CASE_COUNT + 2][25][2] = {};
@@ -2308,7 +2484,7 @@ int main(int argc, char** argv) {
 
     delete dut;
     if (fails == 0) {
-        printf("\nALL 175 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 190 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);

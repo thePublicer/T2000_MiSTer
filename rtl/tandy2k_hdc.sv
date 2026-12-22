@@ -111,7 +111,9 @@ module tandy2k_hdc (
     } hdc_state_t;
 
     hdc_state_t  state;
-    logic        multi_sec;
+    logic        multi_sec;     // Command bit 2
+    logic        dma_int;       // Read command bit 3: interrupt after the last byte is taken, not at DRQ
+    logic        last_sec;      // The sector in the buffer is the command's last
     logic        xfer_drive;    // Drive of the sector transfer in progress
     logic        xfer_rd, xfer_wr;
 
@@ -120,11 +122,12 @@ module tandy2k_hdc (
     wire [15:0] sel_cyl   = {reg_cylhi, reg_cyllo};
     wire [15:0] max_cyls  = is_20mb[sel_drive[0]] ? 16'd615 : 16'd306;
     wire        drv_ready = hdc_en && !sel_drive[1] && mounted[sel_drive[0]];
-    wire        id_valid  = (sel_cyl < max_cyls) && ({1'b0, sel_head} < num_heads);
+    wire        trk_valid = (sel_cyl < max_cyls) && ({1'b0, sel_head} < num_heads);
+    wire        id_valid  = trk_valid && (reg_secnum != 8'd0) && (reg_secnum <= {2'b00, spt});
 
     // Compute LBA = ((cyl * num_heads) + head) * spt + (secnum - 1)
     wire [31:0] cur_lba = (({16'd0, sel_cyl} * {28'd0, num_heads}) + {29'd0, sel_head}) * {26'd0, spt}
-                        + {24'd0, (reg_secnum > 8'd0) ? (reg_secnum - 8'd1) : 8'd0};
+                        + {24'd0, reg_secnum - 8'd1};
 
     assign sd_lba   = cur_lba;
     assign sd_rd    = {xfer_rd && xfer_drive, xfer_rd && !xfer_drive};
@@ -201,6 +204,8 @@ module tandy2k_hdc (
             intrq       <= 1'b0;
             state       <= ST_IDLE;
             multi_sec   <= 1'b0;
+            dma_int     <= 1'b0;
+            last_sec    <= 1'b0;
             xfer_drive  <= 1'b0;
             xfer_rd     <= 1'b0;
             xfer_wr     <= 1'b0;
@@ -232,8 +237,17 @@ module tandy2k_hdc (
                             buf_ptr <= 9'd0;
                             st_busy <= 1'b0;
                             st_drq  <= 1'b1;
-                            intrq   <= 1'b1;
+                            intrq   <= !dma_int;
                             state   <= ST_HOST_RD;
+                            // Multi-sector: only the sector number advances, never the head or cylinder.
+                            // A Sector Count of 0 is 256 sectors
+                            last_sec <= !multi_sec || (reg_seccnt == 8'd1);
+                            if (multi_sec) begin
+                                reg_secnum <= reg_secnum + 8'd1;
+                                reg_seccnt <= reg_seccnt - 8'd1;
+                            end else begin
+                                reg_seccnt <= 8'd0;
+                            end
                         end
                     end
 
@@ -242,29 +256,20 @@ module tandy2k_hdc (
                             xfer_wr <= 1'b0;
                         end else if (!xfer_wr) begin
                             // SD write complete
-                            if (multi_sec && (reg_seccnt != 8'd1)) begin
+                            buf_ptr <= 9'd0;
+                            if (multi_sec) begin
+                                reg_secnum <= reg_secnum + 8'd1;
                                 reg_seccnt <= reg_seccnt - 8'd1;
-                                if (reg_secnum >= {2'b00, spt}) begin
-                                    reg_secnum <= 8'd1;
-                                    if ({1'b0, sel_head} + 4'd1 >= num_heads) begin
-                                        reg_sdh[2:0] <= 3'd0;
-                                        {reg_cylhi, reg_cyllo} <= sel_cyl + 16'd1;
-                                    end else begin
-                                        reg_sdh[2:0] <= sel_head + 3'd1;
-                                    end
-                                end else begin
-                                    reg_secnum <= reg_secnum + 8'd1;
-                                end
-                                buf_ptr <= 9'd0;
-                                st_busy <= 1'b0;
+                            end else begin
+                                reg_seccnt <= 8'd0;
+                            end
+                            if (multi_sec && (reg_seccnt != 8'd1)) begin
                                 st_drq  <= 1'b1;
                                 state   <= ST_HOST_WR;
                             end else begin
-                                reg_seccnt <= 8'd0;
-                                st_busy    <= 1'b0;
-                                st_drq     <= 1'b0;
-                                intrq      <= 1'b1;
-                                state      <= ST_IDLE;
+                                st_busy <= 1'b0;
+                                intrq   <= 1'b1;
+                                state   <= ST_IDLE;
                             end
                         end
                     end
@@ -281,25 +286,18 @@ module tandy2k_hdc (
                                 buf_ptr <= 9'd0;
                                 if (state == ST_HOST_RD) begin
                                     st_drq <= 1'b0;
-                                    if (multi_sec && (reg_seccnt != 8'd1)) begin
-                                        reg_seccnt <= reg_seccnt - 8'd1;
-                                        if (reg_secnum >= {2'b00, spt}) begin
-                                            reg_secnum <= 8'd1;
-                                            if ({1'b0, sel_head} + 4'd1 >= num_heads) begin
-                                                reg_sdh[2:0] <= 3'd0;
-                                                {reg_cylhi, reg_cyllo} <= sel_cyl + 16'd1;
-                                            end else begin
-                                                reg_sdh[2:0] <= sel_head + 3'd1;
-                                            end
-                                        end else begin
-                                            reg_secnum <= reg_secnum + 8'd1;
-                                        end
+                                    if (last_sec) begin
+                                        if (dma_int) intrq <= 1'b1;
+                                        state   <= ST_IDLE;
+                                    end else if (!id_valid) begin
+                                        st_err  <= 1'b1;
+                                        reg_err <= 8'h10; // Past the end of the track: ID not found
+                                        intrq   <= 1'b1;
+                                        state   <= ST_IDLE;
+                                    end else begin
                                         st_busy <= 1'b1;
                                         xfer_rd <= 1'b1;
                                         state   <= ST_SD_RD;
-                                    end else begin
-                                        reg_seccnt <= 8'd0;
-                                        state      <= ST_IDLE;
                                     end
                                 end
                             end else begin
@@ -322,10 +320,18 @@ module tandy2k_hdc (
                             if (buf_ptr == 9'd511) begin
                                 buf_ptr <= 9'd0;
                                 if (state == ST_HOST_WR) begin
-                                    st_drq  <= 1'b0;
-                                    st_busy <= 1'b1;
-                                    xfer_wr <= 1'b1;
-                                    state   <= ST_SD_WR;
+                                    // The WD1010 looks for the sector only once the buffer is full
+                                    st_drq <= 1'b0;
+                                    if (!id_valid) begin
+                                        st_busy <= 1'b0;
+                                        st_err  <= 1'b1;
+                                        reg_err <= 8'h10; // ID not found
+                                        intrq   <= 1'b1;
+                                        state   <= ST_IDLE;
+                                    end else begin
+                                        xfer_wr <= 1'b1;
+                                        state   <= ST_SD_WR;
+                                    end
                                 end else if (state == ST_FMT_WR) begin
                                     // Write Format interleave table received
                                     reg_seccnt <= 8'd0;
@@ -349,6 +355,8 @@ module tandy2k_hdc (
                             // WD1010 Command Register
                             xfer_drive <= sel_drive[0];
                             buf_ptr <= 9'd0;
+                            st_busy <= 1'b0;
+                            st_drq  <= 1'b0;
                             st_err  <= 1'b0;
                             reg_err <= 8'h00;
                             intrq   <= 1'b0;
@@ -387,6 +395,7 @@ module tandy2k_hdc (
                                             state   <= ST_IDLE;
                                         end else begin
                                             multi_sec <= wdata[2];
+                                            dma_int   <= wdata[3];
                                             st_busy   <= 1'b1;
                                             st_drq    <= 1'b0;
                                             xfer_rd   <= 1'b1;
@@ -399,14 +408,9 @@ module tandy2k_hdc (
                                             reg_err <= 8'h04; // Aborted
                                             intrq   <= 1'b1;
                                             state   <= ST_IDLE;
-                                        end else if (!id_valid) begin
-                                            st_err  <= 1'b1;
-                                            reg_err <= 8'h10; // ID not found
-                                            intrq   <= 1'b1;
-                                            state   <= ST_IDLE;
                                         end else begin
                                             multi_sec <= wdata[2];
-                                            st_busy   <= 1'b0;
+                                            st_busy   <= 1'b1; // Until the command ends
                                             st_drq    <= 1'b1;
                                             state     <= ST_HOST_WR;
                                         end
@@ -418,19 +422,19 @@ module tandy2k_hdc (
                                         intrq   <= 1'b1;
                                         state   <= ST_IDLE;
                                     end
-                                    4'h5: begin // Write Format (expects 512-byte interleave table)
+                                    4'h5: begin // Write Format (expects 512-byte interleave table; Sector Number holds the gap length)
                                         if (readonly[sel_drive[0]]) begin
                                             st_err  <= 1'b1;
                                             reg_err <= 8'h04; // Aborted
                                             intrq   <= 1'b1;
                                             state   <= ST_IDLE;
-                                        end else if (!id_valid) begin
+                                        end else if (!trk_valid) begin
                                             st_err  <= 1'b1;
                                             reg_err <= 8'h10; // ID not found
                                             intrq   <= 1'b1;
                                             state   <= ST_IDLE;
                                         end else begin
-                                            st_busy <= 1'b0;
+                                            st_busy <= 1'b1;
                                             st_drq  <= 1'b1;
                                             state   <= ST_FMT_WR;
                                         end
