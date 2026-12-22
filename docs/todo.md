@@ -55,7 +55,7 @@ Living checklist of completed baseline features and planned work across FPGA har
   - Writing to a protected disk shows "Disk error", not "Write protect error". The core reports write protect correctly (ST3 and ST1); the message appears to come from the error handling in Tandy's `IO.SYS`.
 - [x] 360 KB floppy format: DOS `FORMAT` only makes 720 KB disks; `PCMAKER B:` makes 40-track ones, stepping the 80-track drive twice per track. On a blank 360 KB (368,640 byte) `.img` it formats all 40 tracks without errors, and a file copied to the disk reads back identical from the image. `PCMAKER` writes no boot sector.
   - Use a 360 KB image with `PCMAKER`. On a 720 KB image it reports success, but only track 0 is written, because the other tracks do not line up with that image's layout.
-- [ ] Boot from a floppy made by `FORMAT /S` or `DISKCOPY`.
+- [x] Booting from floppies made by `FORMAT /S` and `DISKCOPY` (720 KB raw `.img`), in MS-DOS 2.11.02. Files copied to and deleted from the boot disk are saved correctly, and a file written to the `FORMAT /S` disk was still there after a restart. `CHKDSK` finds no problems on the `DISKCOPY` disk.
 - [ ] `READ ID` on a 40-track disk returns the drive's cylinder (2 at the second track), where a real 80-track drive would read ID 1. DOS then steps once per track, which the core also accepts, so disks work.
 
 ## 5. Peripherals & System Accuracy
