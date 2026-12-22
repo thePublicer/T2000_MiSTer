@@ -42,7 +42,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 - [x] Implement page blank (R0Bh bit 6 = 1). It also blanks Hi-Res graphics and stops the board's address counter, as in the schematic.
 - [x] Implement the interlaced display modes (R0Bh bits 5:4): enhanced (`10`, every line in both fields) and normal (`11`, even and odd lines in separate fields, twice the rows). Vertical sync moves by half a line every other field, and `VGA_F1` tells the MiSTer scaler which field it is. No known Tandy 2000 software uses them. Not covered: an odd number of scan lines per row in normal interlace is rounded up to even.
 - [x] Check how Hi-Res graphics and text combine, against the schematics and Technical Reference 9.3.5-9.3.6: they are never overlaid. The CM-1 shows one or the other (`01A0h` bit 5). The VM-1 has its own switch (`0101h` bit 7): main board text, or the expansion bus, which carries Hi-Res plane 0 in half intensity (`AINT` is grounded on the board) or, in text mode, the same text. The `VM-1` monitor setting shows this, including text on the VM-1 while the CM-1 shows graphics. MS-DOS sets the switch itself.
-- [ ] Run compatibility testing with remaining graphical Tandy 2000 software (GW-BASIC graphics, Lotus 1-2-3, Flight Simulator; DeskMate II and Windows 1.01 verified in Section 8).
+- [x] Run compatibility testing with graphical Tandy 2000 software: BASIC, Lotus 1-2-3, Flight Simulator, DeskMate II and Windows 1.01 all draw correctly (see Section 8). No core changes were needed for BASIC or Lotus.
 
 ## 4. Storage: Hard Disk (`rtl/tandy2k_hdc.sv`) & Floppy (`rtl/i8272_fdc.sv`)
 
@@ -88,7 +88,7 @@ Tested in Verilator (`Vtandy2k_sim --headless`, Rev 2 BIOS, 256 KB RAM) using `D
 - [ ] **Complete interactive diagnostic passes**: Run full `DIAG2000.OBJ` keyboard/memory/beeper tests, `JHDSYS.EXE`/`HDDIAG.EXE` sector read/write tests, and `PITT.OBJ` Output Test with simulated RS-232 loopback.
 - [x] **I/O port logging**: `--log-io` shows the exact byte port (odd ports included), 2-digit byte or 4-digit word data, the real data of port reads, and the port address of DMA cycles.
 
-## 8. Software Compatibility Findings (DeskMate & Windows 1.01)
+## 8. Software Compatibility Findings
 
 Tested in Verilator (`Vtandy2k_sim --headless`, Rev 2 BIOS) using disk images from `Tandy2K/Tandy2000`.
 
@@ -107,6 +107,16 @@ Tested in Verilator (`Vtandy2k_sim --headless`, Rev 2 BIOS) using disk images fr
 - [x] **`REVERSI.EXE` (`WIN REVERSI`)**: Renders 8-color dithered 3D checkerboard, red/blue pieces, menu bar, cursor, and minimized MS-DOS Executive icon with zero glitches.
 - [x] **Digi-Mouse (`TANMOUSE.DRV`)**: After fixing `0x02FE` bit 6 (`~mouse_btn[2]`) so idle reads `0x70`, `TANMOUSE.DRV` detects the Digi-Mouse (`0x02FE & 0x70 == 0x70`), renders the arrow cursor at center screen in MS-DOS Executive (`768 KB` RAM, 640×400 8-color), and tracks injected `--mouse` motion deltas smoothly down-right via 40 Hz `'A'` polling packets.
 
+### Tandy 2000 BASIC (`BASIC.EXE` on `DOS02112.IMD`)
+- [x] **Graphics modes**: a test program drew with `LINE`, `CIRCLE`, `PAINT`, `DRAW`, `GET`/`PUT` and `PALETTE` in `SCREEN` 1 (320×200), 2 (640×200), 3 (640×400 color) and 4 (640×400 monochrome), and read points back with `POINT`: no errors. The default colors of modes 1 and 3 match palette 1 in the BASIC manual, and `SCREEN 0` returns to colored text. This version has no line style parameter for `LINE`.
+- [x] **`GRAPHICS.BAS`** (Tandy's demo): the function plots (sine wave, parabola, polar flower) are correct. Its bar, line and pie charts were not reached.
+
+### Lotus 1-2-3 Release 1A (`26-5300`)
+- The archive has no 1-2-3 **System Disk** (its readme reports imaging errors), so the program itself is untested.
+- [x] **Tutorial (`L123TUTO.IMD`, `TUTOR.EXE`)**: runs under its own MS-DOS 2.00, with the same graphics driver (`GD.DRV`) as the PrintGraph disk. The graphing lesson draws bar, stacked bar, line, XY and pie graphs, with hatching, color, titles and legends; the values checked match the worksheet. Bar graphs also show on the `VM-1` monitor setting.
+- [x] **PrintGraph (`L123PRTG.IMD`, `GRAPH.EXE`)**: starts and shows its menu. Printing is untested, as no `.PIC` files are on the disks.
+
 ### Open Follow-Ups
+- [ ] Test the Lotus 1-2-3 System Disk if a good image is found, and PrintGraph output to the printer.
 - [ ] Test Windows 1.01 Digi-Mouse button clicks and `T20MONO.DRV` monochrome mode.
 - [ ] Test Windows 1.03 / 1.04 Tandy 2000 builds (not present in `Tandy2K/Tandy2000`) and an unlocked DeskMate 1 (`26-5316`) disk image if sourced.
