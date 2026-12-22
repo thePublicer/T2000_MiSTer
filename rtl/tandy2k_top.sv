@@ -46,6 +46,9 @@ module tandy2k_top #(
 
     // HID & OSD Configuration
     input  logic [10:0] ps2_key,
+    input  logic        osd_open,
+    output logic        led_caps,
+    output logic        led_num,
     input  logic [24:0] ps2_mouse,
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic [64:0] rtc,
@@ -634,12 +637,15 @@ module tandy2k_top #(
     wire  [1:0] pb_sel    = ppi_pc_out[2:1];
     wire        kbint_clr = io_rd_s && sel_ppi && (io_waddr[2:1] == 2'd1) && (pb_sel == 2'd1);
 
-    tandy2k_kbd kbd (
+    tandy2k_kbd #(.CLK_HZ(CLK_HZ)) kbd (
         .clk       (clk_sys),
         .reset     (cpu_reset),
         .kben      (kben),
         .kbint_clr (kbint_clr),
         .ps2_key   (ps2_key),
+        .osd_open  (osd_open),
+        .led_caps  (led_caps),
+        .led_num   (led_num),
         .kbdin     (kbdin),
         .kbd_irq   (kbd_irq)
     );

@@ -15,7 +15,7 @@ MiSTer FPGA core for the **1983 Tandy TRS-80 Model 2000 / 2000HD** personal comp
 | Floppy Controller | `rtl/i8272_fdc.sv` | `0x0030-0x0033` (MSR/FIFO), `0x0080` (DMA), `0x0004` (`FLDTC`): Intel 8272A dual 720 KB QD floppy drives |
 | Hard Disk (2000HD) | `rtl/tandy2k_hdc.sv` | `0x026C` (reset), `0x0270-0x027F`: WD1010/WD1100-11 HDC (`PIC0 IR6`, DMA ch 3), two drives (`C:`, `D:`) |
 | Video | `rtl/tandy2k_video.sv` | SMC CRT9007 VPAC (`0x0100-0x017F` low) + Address Control (`0x0100-0x017F` high) + dual CRT9212 DRB + CRT9021B VAC text mode (80x25, 4 KB char RAM at `0xF8000`) + 3-plane 640x400 8-color Hi-Res board (`0xE0000-0xE7FFF`, palette `0x0180-0x018F`, plane select `0x01A0`) |
-| Keyboard | `rtl/tandy2k_kbd.sv` | PS/2 Set-2 → Tandy 2000 HLE scancode translator (`PIC1 IR0`) |
+| Keyboard | `rtl/tandy2k_kbd.sv` | PS/2 Set-2 → Tandy 2000 HLE scancode translator (`PIC1 IR0`), key repeat, Caps/Num Lock lights |
 | Clock / Mouse | `rtl/tandy2k_clkmouse.sv` | `0x02FC-0x02FF`: SAB3019-compatible RTC (synced from MiSTer `RTC`) + PS/2 mouse (`PIC1 IR2`) |
 | System RAM | `rtl/tandy2k_ddram.sv` | 128 KB–896 KB configurable system RAM in MiSTer DDR3 (`0x00000-0xDFFFF`) |
 
@@ -108,7 +108,7 @@ tr -d '\000' < printer.txt | tr '\r' '\n' > listing.txt
 Requires `verilator` and `g++`. For the interactive SDL2 GUI simulator, install `libsdl2-dev` (and optionally `libpng-dev` and `pkg-config`):
 
 ```bash
-# Run the 218 automated full-system hardware regression tests
+# Run the 18 keyboard tests and the 218 automated full-system hardware regression tests
 make -C sim test
 
 # Build the interactive SDL2 + Dear ImGui Verilator simulator

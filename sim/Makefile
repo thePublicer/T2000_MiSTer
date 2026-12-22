@@ -175,10 +175,21 @@ $(TEST_BIN): $(RTL_FILES) tb_tandy2k.cpp
 		-GLPR_FLUSH_CLKS=20000 \
 		$(RTL_FILES) tb_tandy2k.cpp
 
-test: $(TEST_BIN)
+KBD_DIR := $(OBJ_DIR)/kbd
+KBD_BIN := $(KBD_DIR)/Vtandy2k_kbd$(EXEEXT)
+
+$(KBD_BIN): ../rtl/tandy2k_kbd.sv tb_kbd.cpp
+	$(VERILATOR) --cc --exe --build -j 0 -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-BLKSEQ -Wno-SYNCASYNCNET -O3 \
+		-GCLK_HZ=5600000 -CFLAGS -O2 --Mdir $(KBD_DIR) --top-module tandy2k_kbd ../rtl/tandy2k_kbd.sv tb_kbd.cpp
+
+test: test-kbd $(TEST_BIN)
 	./$(TEST_BIN)
+
+# Keyboard alone, on a slower clock so that key repeat can be timed
+test-kbd: $(KBD_BIN)
+	./$(KBD_BIN)
 
 clean:
 	rm -rf $(BUILD_DIR) $(OBJ_DIR) microcode.bin
 
-.PHONY: all sim test clean
+.PHONY: all sim test test-kbd clean

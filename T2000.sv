@@ -69,6 +69,7 @@ wire         forced_scandoubler;
 wire   [1:0] buttons;
 wire [127:0] status;
 wire  [10:0] ps2_key;
+wire         led_caps, led_num; // Keyboard lights
 wire  [24:0] ps2_mouse;
 wire  [21:0] gamma_bus;
 wire  [64:0] rtc;
@@ -132,6 +133,8 @@ hps_io #(.CONF_STR(CONF_STR), .VDNUM(5), .BLKSZ(2)) hps_io
 	.sd_buff_wr(sd_buff_wr),
 
 	.ps2_key(ps2_key),
+	.ps2_kbd_led_use(3'b011),
+	.ps2_kbd_led_status({1'b0, led_num, led_caps}),
 	.ps2_mouse(ps2_mouse)
 );
 
@@ -226,6 +229,9 @@ tandy2k_top #(.USE_EXT_RAM(1'b1)) tandy2k
 	.ioctl_wait       (ioctl_wait),
 
 	.ps2_key          (ps2_key),
+	.osd_open         (OSD_STATUS),
+	.led_caps         (led_caps),
+	.led_num          (led_num),
 	.ps2_mouse        (ps2_mouse),
 	.rtc              (rtc),
 	.ram_size_sel     (ram_size_sel),

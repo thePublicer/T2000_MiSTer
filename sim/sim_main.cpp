@@ -605,6 +605,16 @@ bool lookup_ps2_token(const std::string &raw, bool &ext, uint8_t &sc, bool &need
     if (low == "colon")      { sc = 0x4C; needs_shift = true; return true; }
     if (low == "caps")       { sc = 0x58; return true; }
     if (low == "numlock")    { sc = 0x77; return true; }
+    if (low == "ctrl")       { sc = 0x14; return true; }
+    if (low == "alt")        { sc = 0x11; return true; }
+    if (low == "shift")      { sc = 0x12; return true; }
+    if (low == "hold")       { sc = 0x7E; return true; }
+    if (low == "print")      { ext = true; sc = 0x7C; return true; }
+    if (low == "kpplus")     { sc = 0x79; return true; }
+    if (low == "kpminus")    { sc = 0x7B; return true; }
+    if (low == "kpstar")     { sc = 0x7C; return true; }
+    if (low == "kpslash")    { ext = true; sc = 0x4A; return true; }
+    if (low == "kpenter")    { ext = true; sc = 0x5A; return true; }
     if (low == "break")      { ext = true; sc = 0x77; return true; }
     if (low == "up")         { ext = true; sc = 0x75; return true; }
     if (low == "down")       { ext = true; sc = 0x72; return true; }
@@ -645,11 +655,18 @@ bool parse_script_keys(const std::string &spec, std::vector<ScriptKeyEvent> &out
         }
         int frame = std::atoi(item.substr(0, colon).c_str());
         std::string tok = item.substr(colon + 1);
+        // "+a" presses a key and leaves it down; "-a" releases it
+        const char only = (tok.size() > 1 && (tok[0] == '+' || tok[0] == '-')) ? tok[0] : 0;
+        if (only) tok.erase(0, 1);
         bool ext = false, needs_shift = false;
         uint8_t sc = 0;
         if (!lookup_ps2_token(tok, ext, sc, needs_shift)) {
             std::cerr << "Error: unknown key token '" << tok << "' in --keys\n";
             return false;
+        }
+        if (only) {
+            out.push_back({frame, only == '+', ext, sc});
+            continue;
         }
         if (needs_shift) out.push_back({frame, true, false, 0x12});
         out.push_back({frame, true, ext, sc});
@@ -750,7 +767,7 @@ void print_usage(const char *prog) {
         << "  --stop-on-hlt             Stop when CPU executes HLT\n"
         << "  --screenshot <out.png>    Save final captured frame as PNG\n"
         << "  --shot-frames <f1,f2,...> Save intermediate frames as <base>_f<N>.png\n"
-        << "  --keys <f:tok,...>        Inject timed PS/2 keystrokes (e.g. 30:a,40:enter)\n"
+        << "  --keys <f:tok,...>        Inject timed PS/2 keystrokes (e.g. 30:a,40:enter; +a = down only, -a = up only)\n"
         << "  --mouse <f:dx:dy:b,...>   Inject timed PS/2 mouse events (b: 1=L, 2=R, 4=M)\n"
         << "  --reset-at <f>            Reset the machine at frame f, keeping the mounted images\n"
         << "  --swap-fdd0 <f:path[:ro]> Swap Floppy A: image at frame f (optional :ro)\n"

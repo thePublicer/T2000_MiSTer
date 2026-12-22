@@ -8,6 +8,10 @@
 //  Per Technical Reference 7.6 (Key Code Chart), beyond a 1:1 key translation:
 //    - CAPS and NUM LOCK are alternate action: one press sends make, the next sends break
 //    - PC Pause/Break sends BREAK (54h), make and break together as PS/2 gives no release
+//    - A key held for 1 s repeats about 11 times a second, except SHIFT, CTRL, CAPS, ENTER and
+//      NUM LOCK. MiSTer sends no repeats for this core; any that do arrive are ignored
+//    - CAPS and NUM LOCK have lights that follow their alternate action state
+//    - PC keypad + - * / keys, missing on the Tandy, send the main keys that type the same character
 //    - PC \ | ` ~ keys send the keypad 7 4 2 8 codes that carry those symbols
 //    - Enabled by enable_w[0] (KBEN)
 //    - Latches scancode into kbdin and raises kbd_irq -> PIC1 IR0 (KBDINT10)
@@ -16,16 +20,21 @@
 
 `default_nettype none
 
-module tandy2k_kbd (
+module tandy2k_kbd #(
+    parameter int CLK_HZ = 56000000
+) (
     input  logic        clk,
     input  logic        reset,
 
     input  logic        kben,           // enable_w[0]: keyboard enable
     input  logic        kbint_clr,      // 1-clk pulse when CPU reads 0x0052 in KBDINEN
     input  logic [10:0] ps2_key,        // MiSTer hps_io ps2_key
+    input  logic        osd_open,       // Key releases are not sent while the OSD is open: stop repeating
 
     output logic [7:0]  kbdin,          // Current scancode visible on PPI Port B
-    output logic        kbd_irq         // -> PIC1 IR0 (KBDINT10)
+    output logic        kbd_irq,        // -> PIC1 IR0 (KBDINT10)
+    output logic        led_caps,
+    output logic        led_num
 );
 
     // 32-entry scancode FIFO
@@ -43,12 +52,22 @@ module tandy2k_kbd (
     logic       lshift, rshift;
     logic [7:0] bsl_code, grv_code;     // Code sent for a held \ or ` key (0 = not held)
 
+    localparam int REPEAT_DELAY_CLKS = CLK_HZ;             // 1 s
+    localparam int REPEAT_CLKS       = CLK_HZ / 1000 * 88; // 88 ms (specified as 66 to 111 ms)
+
+    // Most recent key pressed and still down: the one that repeats
+    logic       last_down;
+    logic [8:0] last_key;
+    logic [$clog2(REPEAT_DELAY_CLKS + 1)-1:0] rep_cnt;
+
     logic       prev_strobe;
     logic       irq_r;
     logic [7:0] kbdin_r;
 
     assign kbdin   = kbdin_r;
     assign kbd_irq = irq_r;
+    assign led_caps = caps_on;
+    assign led_num  = num_on;
 
     // PS/2 Set-2 to Tandy 2000 scancode lookup (7-bit base; bit 7 = break)
     function automatic logic [7:0] ps2_to_tandy2k(input logic ext, input logic [7:0] sc);
@@ -65,7 +84,7 @@ module tandy2k_kbd (
                 8'h7A: ps2_to_tandy2k = 8'h51; // PgDn
                 8'h69: ps2_to_tandy2k = 8'h4F; // End
                 8'h5A: ps2_to_tandy2k = 8'h57; // Keypad Enter
-                8'h4A: ps2_to_tandy2k = 8'h35; // Keypad /
+                8'h4A: ps2_to_tandy2k = 8'h35; // Keypad / (as main /)
                 8'h14: ps2_to_tandy2k = 8'h1D; // Right Ctrl
                 8'h11: ps2_to_tandy2k = 8'h38; // Right Alt
                 8'h7C: ps2_to_tandy2k = 8'h37; // Print Screen
@@ -125,7 +144,7 @@ module tandy2k_kbd (
                 8'h49: ps2_to_tandy2k = 8'h34; // .
                 8'h4A: ps2_to_tandy2k = 8'h35; // /
                 8'h59: ps2_to_tandy2k = 8'h36; // Right Shift
-                8'h7C: ps2_to_tandy2k = 8'h37; // Keypad *
+                8'h7C: ps2_to_tandy2k = 8'h09; // Keypad * (as Shift+8)
                 8'h11: ps2_to_tandy2k = 8'h38; // Left Alt
                 8'h29: ps2_to_tandy2k = 8'h39; // Space
                 8'h58: ps2_to_tandy2k = 8'h3A; // Caps Lock
@@ -151,8 +170,8 @@ module tandy2k_kbd (
                 8'h72: ps2_to_tandy2k = 8'h50; // KP 2
                 8'h7A: ps2_to_tandy2k = 8'h51; // KP 3
                 8'h70: ps2_to_tandy2k = 8'h52; // KP 0
-                8'h7B: ps2_to_tandy2k = 8'h53; // KP -
-                8'h79: ps2_to_tandy2k = 8'h55; // KP +
+                8'h7B: ps2_to_tandy2k = 8'h0C; // KP - (as main -)
+                8'h79: ps2_to_tandy2k = 8'h0D; // KP + (as Shift+=)
                 8'h71: ps2_to_tandy2k = 8'h56; // KP .
                 8'h78: ps2_to_tandy2k = 8'h59; // F11
                 8'h07: ps2_to_tandy2k = 8'h5A; // F12
@@ -178,19 +197,33 @@ module tandy2k_kbd (
             rshift      <= 1'b0;
             bsl_code    <= 8'h00;
             grv_code    <= 8'h00;
+            last_down   <= 1'b0;
+            last_key    <= 9'h000;
+            rep_cnt     <= '0;
             prev_strobe <= 1'b0;
             irq_r       <= 1'b0;
             kbdin_r     <= 8'h00;
         end else begin
             logic key_ev, accept, push_en, pop_en;
-            logic press, shift, is_sym;
+            logic real_ev, rep_ev, repeats;
+            logic press, shift, is_sym, is_calc;
             logic [8:0] key;
             logic [7:0] code;
 
             prev_strobe <= ps2_key[10];
-            key_ev = (ps2_key[10] != prev_strobe);
-            press  = ps2_key[9];
-            key    = ps2_key[8:0];
+            // A second press of a key that is already down is a repeat from the PC keyboard
+            real_ev = (ps2_key[10] != prev_strobe) &&
+                      !(ps2_key[9] && last_down && (ps2_key[8:0] == last_key));
+            case (last_key)
+                9'h012, 9'h059, 9'h014, 9'h114, 9'h058, 9'h077, 9'h05A, 9'h15A: repeats = 1'b0;
+                default: repeats = 1'b1;
+            endcase
+            // Repeat only once the CPU has taken the previous code, so repeats never queue up
+            rep_ev = last_down && repeats && (rep_cnt == '0) && !osd_open && !real_ev &&
+                     kben && (seq_n == 2'd0) && (count == 6'd0) && !irq_r;
+            key_ev = real_ev | rep_ev;
+            press  = rep_ev | ps2_key[9];
+            key    = rep_ev ? last_key : ps2_key[8:0];
             shift  = lshift | rshift;
             accept = kben && (seq_n == 2'd0) && (count <= 6'd28); // Room for a 3-code event
 
@@ -203,8 +236,21 @@ module tandy2k_kbd (
                 seq_n  <= seq_n - 2'd1;
             end
 
+            if (rep_cnt != '0) rep_cnt <= rep_cnt - 1'b1;
+            if (rep_ev) rep_cnt <= $bits(rep_cnt)'(REPEAT_CLKS);
+            if (osd_open) begin
+                last_down <= 1'b0;
+            end else if (real_ev && press) begin
+                last_down <= (key != 9'h177) && (key != 9'h17E); // Pause has no release on PS/2
+                last_key  <= key;
+                rep_cnt   <= $bits(rep_cnt)'(REPEAT_DELAY_CLKS);
+            end else if (real_ev && (key == last_key)) begin
+                last_down <= 1'b0;
+            end
+
             if (key_ev) begin
-                is_sym = 1'b0;
+                is_sym  = 1'b0;
+                is_calc = 1'b0;
                 code   = ps2_to_tandy2k(key[8], key[7:0]);
 
                 case (key)
@@ -234,6 +280,7 @@ module tandy2k_kbd (
                         code     = (grv_code != 8'h00) ? grv_code : (shift ? 8'h48 : 8'h50);
                         grv_code <= press ? code : 8'h00;
                     end
+                    9'h079, 9'h07B, 9'h07C, 9'h14A: is_calc = 1'b1; // Keypad + - * /
                     default: ;
                 endcase
 
@@ -250,6 +297,12 @@ module tandy2k_kbd (
                         seq[0] <= {num_on, 7'h45};
                         seq[1] <= code;
                         seq[2] <= {!num_on, 7'h45};
+                        seq_n  <= 2'd3;
+                    end else if (is_calc && press && (shift != (key == 9'h079 || key == 9'h07C))) begin
+                        // Only + and * need Shift on the main keys: flip it around the key
+                        seq[0] <= !shift ? 8'h2A : lshift ? 8'hAA : 8'hB6;
+                        seq[1] <= code;
+                        seq[2] <= !shift ? 8'hAA : lshift ? 8'h2A : 8'h36;
                         seq_n  <= 2'd3;
                     end else if (code != 8'h00) begin
                         seq[0] <= ((key == 9'h058) ? caps_on : (key == 9'h077) ? num_on : !press)

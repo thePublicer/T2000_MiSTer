@@ -15,7 +15,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 - [x] `rtl/tandy2k_kbd.sv`: PS/2 Set-2 → Tandy 2000 HLE scancode translator (`PIC1 IR0`).
 - [x] `rtl/tandy2k_clkmouse.sv`: SAB3019-compatible 4-register BCD RTC (Month/Date/Hours/Minutes with full rollover and masked readback, synced from MiSTer `RTC`) + 3-button PS/2 mouse adapter (`0x02FC-0x02FF`, `PIC1 IR2`).
 - [x] `rtl/tandy2k_ddram.sv`: Configurable 128 KB–896 KB system RAM in MiSTer DDR3.
-- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 218/218 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
+- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 218/218 passing full-system regression tests in `sim/tb_tandy2k.cpp`, plus 18/18 keyboard tests in `sim/tb_kbd.cpp`.
 
 ## 2. MiSTer FPGA Build & Hardware Verification
 
@@ -64,7 +64,11 @@ Living checklist of completed baseline features and planned work across FPGA har
 
 - [x] `CLOCKGET`, `CLOCKSET` and `MOUSE.SYS` (from `DOS211.IMD`) work in MS-DOS 2.11.02; no core changes were needed. A date and time saved with `CLOCKSET` came back with `CLOCKGET` after DOS had been set to another date. The board does not store the year or seconds: the year is kept in `YEAR.DAT` in the current directory, and without that file `CLOCKGET` uses 1984. A small `INT 33h` test program read the right position, movement counts, button states and click counts from `MOUSE.SYS`, which uses the 40 Hz reports.
   - When a `CONFIG.SYS` driver is missing, DOS prints garbled text instead of "Bad or missing". This is a fault in Tandy's `IO.SYS` (the address of the message is 0 in the file), not in the core.
-- [ ] `rtl/tandy2k_kbd.sv`: Verify full Tandy 2000 special key mappings (`HOLD`, `PRINT`, `F1`–`F12`, numeric keypad, `Ctrl+Alt+Del`), typematic repeat, and keyboard LED handling.
+- [x] `rtl/tandy2k_kbd.sv`: every key code matches the chart in the Technical Reference (7.6.2). In MS-DOS 2.11.02, `HOLD` (Scroll Lock) pauses and resumes a listing and `Ctrl+Alt+Del` restarts the machine.
+  - Held keys now repeat after 1 second, about 11 times a second, as in the Technical Reference (7.6.1). Before, held keys did not repeat on MiSTer, which leaves key repeat to the core.
+  - The keypad `+`, `-`, `*` and `/` keys, which the Tandy keyboard does not have, type those characters. Before, `+` was `INSERT`, `-` was `DELETE` and `*` was `PRINT`.
+  - The Caps Lock and Num Lock lights of the MiSTer keyboard follow the Tandy's. *(Not yet tried on a MiSTer.)*
+  - `F12` opens the MiSTer menu, so programs cannot receive it there. Setting `F12KEYMOD=1` on `hps_io` would pass it on and open the menu with `Win+F12` instead.
 - [ ] `rtl/i8251a_uart.sv`: Add regression tests for 8251A TX/RX loopback with the 8253 Ch1 baud clock.
 - [x] `rtl/tandy2k_printer.sv`: Printed bytes go to a fixed-size file mounted in the OSD (`Mount Printer Output:`) or with `--printer-img`; a full or read-only file reads as paper out.
 - [ ] Audit `s80x86` 80186 instruction timing and 8.000 MHz pacing accuracy against real Tandy 2000 hardware.
