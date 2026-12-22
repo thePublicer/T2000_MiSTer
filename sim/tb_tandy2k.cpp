@@ -1698,6 +1698,7 @@ int main(int argc, char** argv) {
     dut->ram_size_sel   = 0;
     dut->hdc_en         = 1;
     dut->hires_board    = 1;
+    dut->floppy_fast    = 1;
     dut->speaker_mute   = 0;
     dut->monitor_sel    = 0;
     dut->ext_ram_rdata  = 0;

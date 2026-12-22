@@ -82,7 +82,7 @@ static double run(const Test &t, int n) {
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
     dut = new Vtandy2k_top;
-    dut->hires_board = 1; dut->uart_rxd = 1; dut->uart_ri = 1;
+    dut->hires_board = 1; dut->floppy_fast = 1; dut->uart_rxd = 1; dut->uart_ri = 1;
 
     const std::vector<Test> tests = {
         {"NOP",                    {}, {0x90}, 3, 0},

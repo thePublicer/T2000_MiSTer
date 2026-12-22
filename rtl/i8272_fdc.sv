@@ -24,12 +24,15 @@ module i8272_fdc #(
     // Longest wait for the terminal count after the last sector. The data went over in microseconds,
     // but a real drive needs 16 ms for a sector (32 us per byte), and software relies on that.
     parameter int TC_WAIT_CLKS     = 917504,
+    parameter int BYTE_CLKS        = 1792,   // 32 us: one byte at 250 kbit/s
+    parameter int MS_CLKS          = 56000,
     parameter int MOTOR_TICK_CLKS  = 1792000 // 32 ms: one Head Unload Time step with the 4 MHz FDC clock
 ) (
     input  logic        clk,
     input  logic        reset,
 
     // Tandy 2000 FDC host strobes (1-clk pulses on io_start)
+    input  logic        fast,           // 1 = no drive delays, 0 = speed of a real 300 rpm drive
     input  logic        fdc_reset_in,   // Active-high FDC reset (from ~enable_w[5])
     input  logic        tc_in,          // 1-clk terminal count pulse (from FLDTC port 0x0004)
     input  logic        dma_rd,         // 0x0080 read
@@ -202,11 +205,16 @@ module i8272_fdc #(
     logic        non_dma;
 
     logic [15:0] reset_irq_cnt;
-    logic [15:0] seek_delay_cnt;
-    logic [1:0]  seek_delay_us;
-    logic [7:0]  seek_delay_pcn;
-    logic [7:0]  seek_delay_st0;
-    logic [15:0] id_delay_cnt;
+    logic [3:0]  srt;                   // SPECIFY Step Rate Time: (16 - srt) x 2 ms with the 4 MHz clock
+    logic [20:0] seek_cnt   [0:3];      // Clocks left of this step; each drive can seek on its own
+    logic [7:0]  seek_steps [0:3];      // Steps left after this one
+    logic [7:0]  seek_pcn   [0:3];
+    logic [7:0]  seek_end   [0:3];      // ST0 at the end of the seek
+    logic [7:0]  head_pos   [0:1];      // Unlike PCN, not cleared by an FDC reset
+    wire  [20:0] step_clks  = 21'((5'd16 - {1'b0, srt}) * (2 * MS_CLKS));
+    wire         seeking    = (seek_cnt[0] != 0) || (seek_cnt[1] != 0) || (seek_cnt[2] != 0) || (seek_cnt[3] != 0);
+    logic [19:0] id_delay_cnt;
+    logic [1:0]  id_turns;              // Index holes to pass before a sector counts as not found
     logic [19:0] tc_wait_cnt;
     logic        fdc_seen_cmd;
     logic [1:0]  img_mounted_prev;
@@ -438,9 +446,107 @@ module i8272_fdc #(
         end
     end
 
+    // -------------------------------------------------------------------------
+    // Disk rotation (fast = 0): 300 rpm, 32 us per byte. A sector passes the head once per turn. If the
+    // SD card is late the disk waits for it, so a slow card does not cost a whole turn.
+    // -------------------------------------------------------------------------
+    localparam logic [13:0] FIRST_DATA = 14'd206;  // Index gap (146) + ID field, gap 2 and data mark (60)
+    logic [10:0] rot_div;
+    logic [13:0] rot_pos;           // Bytes since the index hole
+    logic [10:0] sec_time;          // Bytes since the start of this sector's data (or formatted sector)
+    logic        sec_on;            // The sector is under the head
+    logic [24:0] head_load_cnt;
+    logic [6:0]  hlt;               // SPECIFY Head Load Time (x 4 ms with the 4 MHz clock)
+    logic        rot_track0;
+    logic        rot_hd;            // 15 and 18 sectors per track: twice the data rate
+    logic [10:0] rot_pitch;         // Bytes from one sector to the next
+    logic [4:0]  rot_slot;
+    logic [13:0] rot_target;
+    logic        rot_hold;
+    wire [13:0]  rot_last   = rot_hd ? 14'd12499 : 14'd6249;
+    wire         byte_tick  = !rot_hold && (rot_div >= (rot_hd ? 11'(BYTE_CLKS / 2 - 1) : 11'(BYTE_CLKS - 1)));
+    wire         index_tick = byte_tick && (rot_pos >= rot_last);
+    wire         sd_busy    = !sd_ack_seen || (cur_us[0] ? sd_ack[1] : sd_ack[0]);
+    wire         fmt_state  = (state == ST_FMT_ID_XFER);
+    wire         byte_rdy   = fast || (sec_on && (fmt_state || (sec_time > {1'b0, sub_blk, byte_idx[8:0]})));
+
+    always_comb begin
+        logic fs2k_en;
+        fs2k_en     = cur_us[0] ? drv_fs2k[1] : drv_fs2k[0];
+        rot_track0  = (cur_c == 8'd0) && (cur_h == 8'd0);
+        rot_hd      = (cur_us[0] ? drv_spt[1] : drv_spt[0]) > 5'd10;
+        // Sectors of 1024 bytes: 5 per track. 512 bytes: gap 3 is 80 bytes, or 36 with 10 per track
+        if (is_format_wr ? (cur_n == 8'd3) : (fs2k_en && !rot_track0))
+            rot_pitch = 11'd1200;
+        else if (is_format_wr ? (fmt_sc == 8'd10)
+                              : (((cur_us[0] ? drv_spt[1] : drv_spt[0]) == 5'd10) ||
+                                 ((cur_us[0] ? drv_trk0_spt10[1] : drv_trk0_spt10[0]) && rot_track0)))
+            rot_pitch = 11'd610;
+        else
+            rot_pitch = 11'd654;
+
+        if (cur_r == 8'h90)                                   rot_slot = 5'd0;  // Track 40 key
+        else if (cur_r >= 8'd101 && cur_r <= 8'd105)          rot_slot = 5'(cur_r - 8'd101);
+        else if (rot_pitch == 11'd610 && cur_r == 8'd12)      rot_slot = 5'd9;
+        else                                                  rot_slot = 5'(cur_r[6:0] - 7'd1);
+        rot_target  = FIRST_DATA + 14'(rot_slot * rot_pitch);
+
+        case (state)
+            ST_SD_RD_REQ, ST_SD_RD_WAIT:               rot_hold = !fast && !sub_blk && (rot_pos == rot_target);
+            ST_EXEC_WR_PAD, ST_FMT_FILL, ST_SD_WR_REQ: rot_hold = !fast && (sec_time >= rot_pitch - 11'd4);
+            ST_SD_WR_WAIT:                             rot_hold = !fast && (sec_time >= rot_pitch - 11'd4) && sd_busy;
+            default:                                   rot_hold = 1'b0;
+        endcase
+    end
+
+    always_ff @(posedge clk or posedge reset) begin
+        if (reset) begin
+            rot_div       <= 11'd0;
+            rot_pos       <= 14'd0;
+            sec_time      <= 11'd0;
+            sec_on        <= 1'b0;
+            head_load_cnt <= 25'd0;
+            hlt           <= 7'd0;
+        end else begin
+            if (byte_tick) begin
+                rot_div <= 11'd0;
+                rot_pos <= index_tick ? 14'd0 : rot_pos + 14'd1;
+                if (sec_time != 11'h7FF)
+                    sec_time <= sec_time + 11'd1;
+            end else if (!rot_hold) begin
+                rot_div <= rot_div + 11'd1;
+            end
+
+            if (state == ST_CMD_DISPATCH && cmd_op5 == 5'h03)
+                hlt <= cmd_args[1][7:1];
+            if (cmd_load && !hdl)
+                head_load_cnt <= 25'(hlt * (4 * MS_CLKS));
+            else if (head_load_cnt != 25'd0)
+                head_load_cnt <= head_load_cnt - 25'd1;
+
+            case (state)
+                ST_EXEC_RD_XFER, ST_EXEC_WR_XFER:
+                    if (!sec_on && byte_tick && (rot_pos == rot_target) && (head_load_cnt == 25'd0)) begin
+                        sec_on   <= 1'b1;
+                        sec_time <= 11'd0;
+                    end
+                ST_FMT_ID_XFER:
+                    if (!sec_on && ((fmt_idx == 8'd0) ? (index_tick && (head_load_cnt == 25'd0))
+                                                      : (byte_tick && (sec_time >= rot_pitch - 11'd1)))) begin
+                        sec_on   <= 1'b1;
+                        sec_time <= 11'd0;
+                    end
+                ST_EXEC_RD_PRE, ST_SD_RD_WAIT, ST_EXEC_WR_PAD, ST_SD_WR_REQ: ;
+                ST_SD_RD_REQ:  if (!sub_blk) sec_on <= 1'b0;
+                ST_SD_WR_WAIT: if (!sd_busy) sec_on <= 1'b0;
+                default:       sec_on <= 1'b0;
+            endcase
+        end
+    end
+
     // Sector buffer write mux: SD read download vs Host DMA/PIO write vs Pad/Format fill
     logic host_exec_wr;
-    assign host_exec_wr = ((state == ST_EXEC_WR_XFER) && (non_dma ? fifo_wr : dma_wr));
+    assign host_exec_wr = ((state == ST_EXEC_WR_XFER) && (non_dma ? (fifo_wr && byte_rdy) : dma_wr));
 
     always_comb begin
         buf_wr_en   = 1'b0;
@@ -482,14 +588,14 @@ module i8272_fdc #(
             end
             ST_EXEC_RD_XFER: begin
                 if (non_dma) begin
-                    msr_rqm = 1'b1;
+                    msr_rqm = byte_rdy;
                     msr_dio = 1'b1;
                     msr_ndm = 1'b1;
                 end
             end
             ST_EXEC_WR_XFER, ST_FMT_ID_XFER: begin
                 if (non_dma) begin
-                    msr_rqm = 1'b1;
+                    msr_rqm = byte_rdy;
                     msr_dio = 1'b0;
                     msr_ndm = 1'b1;
                 end
@@ -506,7 +612,7 @@ module i8272_fdc #(
     assign dma_rdata  = buf_rd_q;
     assign fifo_rdata = (state == ST_RESULT) ? res_bytes[res_idx] : buf_rd_q;
 
-    assign fdc_drq = !non_dma && (
+    assign fdc_drq = !non_dma && byte_rdy && (
                          (state == ST_EXEC_RD_XFER) ||
                          (state == ST_EXEC_WR_XFER) ||
                          (state == ST_FMT_ID_XFER)
@@ -530,11 +636,17 @@ module i8272_fdc #(
             drive_busy     <= 4'b0000;
             seek_int_pend  <= 4'b0000;
             reset_irq_cnt  <= 16'd0;
-            seek_delay_cnt <= 16'd0;
-            seek_delay_us  <= 2'd0;
-            seek_delay_pcn <= 8'd0;
-            seek_delay_st0 <= 8'h00;
-            id_delay_cnt   <= 16'd0;
+            srt            <= 4'd0;
+            for (int i = 0; i < 4; i++) begin
+                seek_cnt[i]   <= 21'd0;
+                seek_steps[i] <= 8'd0;
+                seek_pcn[i]   <= 8'd0;
+                seek_end[i]   <= 8'h00;
+            end
+            head_pos[0]    <= 8'd0;
+            head_pos[1]    <= 8'd0;
+            id_delay_cnt   <= 20'd0;
+            id_turns       <= 2'd0;
             tc_wait_cnt    <= 20'd0;
             cmd_op5        <= 5'h00;
             cmd_op_mt      <= 1'b0;
@@ -584,8 +696,10 @@ module i8272_fdc #(
             drive_busy       <= 4'b0000;
             seek_int_pend    <= 4'b0000;
             reset_irq_cnt    <= 16'(RESET_DELAY_CLKS);
-            seek_delay_cnt   <= 16'd0;
-            id_delay_cnt     <= 16'd0;
+            for (int i = 0; i < 4; i++)
+                seek_cnt[i]  <= 21'd0;
+            id_delay_cnt     <= 20'd0;
+            id_turns         <= 2'd0;
             sd_rd            <= 2'b00;
             sd_wr            <= 2'b00;
             sd_ack_seen      <= 1'b0;
@@ -617,20 +731,27 @@ module i8272_fdc #(
                 end
             end
 
-            if (seek_delay_cnt != 16'd0) begin
-                if (seek_delay_cnt == 16'd1) begin
-                    seek_delay_cnt                <= 16'd0;
-                    pcn[seek_delay_us]            <= seek_delay_pcn;
-                    seek_st0[seek_delay_us]       <= seek_delay_st0;
-                    seek_int_pend[seek_delay_us]  <= 1'b1;
-                    intrq                         <= 1'b1;
-                end else begin
-                    seek_delay_cnt <= seek_delay_cnt - 16'd1;
+            for (int d = 0; d < 4; d++) begin
+                if (seek_cnt[d] == 21'd1) begin
+                    if (seek_steps[d] != 8'd0) begin
+                        seek_steps[d] <= seek_steps[d] - 8'd1;
+                        seek_cnt[d]   <= step_clks;
+                    end else begin
+                        seek_cnt[d]      <= 21'd0;
+                        pcn[d]           <= seek_pcn[d];
+                        seek_st0[d]      <= seek_end[d];
+                        seek_int_pend[d] <= 1'b1;
+                        intrq            <= 1'b1;
+                        if (d < 2)
+                            head_pos[d[0]] <= seek_pcn[d];
+                    end
+                end else if (seek_cnt[d] != 21'd0) begin
+                    seek_cnt[d] <= seek_cnt[d] - 21'd1;
                 end
             end
 
             if (media_chg_pend != 2'b00 && state == ST_IDLE && !fifo_wr &&
-                reset_irq_cnt == 16'd0 && seek_delay_cnt == 16'd0 && !intrq) begin
+                reset_irq_cnt == 16'd0 && !seeking && !intrq) begin
                 if (media_chg_pend[0]) begin
                     media_chg_pend[0] <= 1'b0;
                     seek_st0[0]       <= {4'hC, !mounted[0], 3'd0};
@@ -707,6 +828,7 @@ module i8272_fdc #(
                     logic       cyl_match;
                     logic       drv_wp;
 
+                    id_turns  <= 2'd0;
                     us        = cmd_args[0][1:0];
                     hd        = cmd_args[0][2];
                     drv_ok    = !us[1] && mounted[us[0]];
@@ -724,6 +846,7 @@ module i8272_fdc #(
                         // SPECIFY (0x03)
                         5'h03: begin
                             non_dma <= cmd_args[1][0];
+                            srt     <= cmd_args[0][7:4];
                             state   <= ST_IDLE;
                         end
 
@@ -746,11 +869,16 @@ module i8272_fdc #(
                         // RECALIBRATE (0x07)
                         5'h07: begin
                             drive_busy[us] <= 1'b1;
-                            seek_delay_us  <= us;
-                            seek_delay_pcn <= 8'd0;
+                            seek_pcn[us]   <= 8'd0;
                             // Not ready: IC=01, SE=1, NR=1. The boot ROM needs this to go on to the hard disk
-                            seek_delay_st0 <= drv_ok ? {2'b00, 3'b100, 1'b0, us} : {2'b01, 3'b101, 1'b0, us};
-                            seek_delay_cnt <= 16'(SEEK_DELAY_CLKS);
+                            seek_end[us]   <= drv_ok ? {2'b00, 3'b100, 1'b0, us} : {2'b01, 3'b101, 1'b0, us};
+                            if (!fast && drv_ok && ((head_pos[us[0]]) != 8'd0)) begin
+                                seek_steps[us] <= (head_pos[us[0]]) - 8'd1;
+                                seek_cnt[us]   <= step_clks;
+                            end else begin
+                                seek_steps[us] <= 8'd0;
+                                seek_cnt[us]   <= 21'(SEEK_DELAY_CLKS);
+                            end
                             state          <= ST_IDLE;
                         end
 
@@ -784,10 +912,15 @@ module i8272_fdc #(
                         // SEEK (0x0F)
                         5'h0F: begin
                             drive_busy[us] <= 1'b1;
-                            seek_delay_us  <= us;
-                            seek_delay_pcn <= drv_ok ? cmd_args[1] : pcn[us];
-                            seek_delay_st0 <= drv_ok ? {2'b00, 3'b100, hd, us} : {2'b01, 3'b101, hd, us}; // SE=1, or not ready
-                            seek_delay_cnt <= 16'(SEEK_DELAY_CLKS);
+                            seek_pcn[us]   <= drv_ok ? cmd_args[1] : pcn[us];
+                            seek_end[us]   <= drv_ok ? {2'b00, 3'b100, hd, us} : {2'b01, 3'b101, hd, us}; // SE=1, or not ready
+                            if (!fast && drv_ok && (((cmd_args[1] > pcn[us]) ? (cmd_args[1] - pcn[us]) : (pcn[us] - cmd_args[1])) != 8'd0)) begin
+                                seek_steps[us] <= ((cmd_args[1] > pcn[us]) ? (cmd_args[1] - pcn[us]) : (pcn[us] - cmd_args[1])) - 8'd1;
+                                seek_cnt[us]   <= step_clks;
+                            end else begin
+                                seek_steps[us] <= 8'd0;
+                                seek_cnt[us]   <= 21'(SEEK_DELAY_CLKS);
+                            end
                             state          <= ST_IDLE;
                         end
 
@@ -801,6 +934,7 @@ module i8272_fdc #(
                             on_t40_key = t40_key && (eff_c == 8'd40);
                             if (!drv_ok || (!on_t40_key && (eff_c >= c_cnt)) || ({1'b0, hd} >= h_cnt)) begin
                                 res_bytes[0] <= {2'b01, 2'b00, !drv_ok, hd, us};
+                                id_turns     <= drv_ok ? 2'd2 : 2'd0;
                                 res_bytes[1] <= drv_ok ? 8'h05 : 8'h00; // ND | MA
                                 res_bytes[2] <= 8'h00;
                             end else begin
@@ -816,7 +950,8 @@ module i8272_fdc #(
                                                     : 8'd2;
                             res_idx      <= 3'd0;
                             res_total    <= 3'd7;
-                            id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                            // Half of the 21 ms from one sector ID to the next
+                            id_delay_cnt <= fast ? 20'(ID_DELAY_CLKS) : 20'(11 * MS_CLKS);
                             state        <= ST_ID_WAIT;
                         end
 
@@ -849,12 +984,13 @@ module i8272_fdc #(
                                 res_bytes[6] <= cmd_args[4];
                                 res_idx      <= 3'd0;
                                 res_total    <= 3'd7;
-                                id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                                id_delay_cnt <= 20'(ID_DELAY_CLKS);
                                 state        <= ST_ID_WAIT;
                             end else if (!cyl_match ||
                                          !is_sec_valid(cmd_args[1], cmd_args[2], cmd_args[3],
                                                        c_cnt, h_cnt, s_cnt, t0_s10, t40_key, fs2k_en)) begin
                                 res_bytes[0] <= {2'b01, 3'b000, hd, us};
+                                id_turns     <= 2'd2;
                                 res_bytes[1] <= 8'h04; // ND
                                 res_bytes[2] <= (!cyl_match) ? 8'h10 : 8'h00; // WC
                                 res_bytes[3] <= cmd_args[1];
@@ -863,7 +999,7 @@ module i8272_fdc #(
                                 res_bytes[6] <= cmd_args[4];
                                 res_idx      <= 3'd0;
                                 res_total    <= 3'd7;
-                                id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                                id_delay_cnt <= 20'(ID_DELAY_CLKS);
                                 state        <= ST_ID_WAIT;
                             end else begin
                                 state <= ST_SD_RD_REQ;
@@ -901,7 +1037,7 @@ module i8272_fdc #(
                                 res_bytes[6] <= cmd_args[4];
                                 res_idx      <= 3'd0;
                                 res_total    <= 3'd7;
-                                id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                                id_delay_cnt <= 20'(ID_DELAY_CLKS);
                                 state        <= ST_ID_WAIT;
                             end else if (drv_wp) begin
                                 res_bytes[0] <= {2'b01, 3'b000, hd, us};
@@ -913,12 +1049,13 @@ module i8272_fdc #(
                                 res_bytes[6] <= cmd_args[4];
                                 res_idx      <= 3'd0;
                                 res_total    <= 3'd7;
-                                id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                                id_delay_cnt <= 20'(ID_DELAY_CLKS);
                                 state        <= ST_ID_WAIT;
                             end else if (!cyl_match ||
                                          !is_sec_valid(cmd_args[1], cmd_args[2], cmd_args[3],
                                                        c_cnt, h_cnt, s_cnt, t0_s10, t40_key, fs2k_en)) begin
                                 res_bytes[0] <= {2'b01, 3'b000, hd, us};
+                                id_turns     <= 2'd2;
                                 res_bytes[1] <= 8'h04; // ND
                                 res_bytes[2] <= (!cyl_match) ? 8'h10 : 8'h00;
                                 res_bytes[3] <= cmd_args[1];
@@ -927,7 +1064,7 @@ module i8272_fdc #(
                                 res_bytes[6] <= cmd_args[4];
                                 res_idx      <= 3'd0;
                                 res_total    <= 3'd7;
-                                id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                                id_delay_cnt <= 20'(ID_DELAY_CLKS);
                                 state        <= ST_ID_WAIT;
                             end else begin
                                 state <= ST_EXEC_WR_XFER;
@@ -959,7 +1096,7 @@ module i8272_fdc #(
                                 res_bytes[6] <= cmd_args[1];
                                 res_idx      <= 3'd0;
                                 res_total    <= 3'd7;
-                                id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                                id_delay_cnt <= 20'(ID_DELAY_CLKS);
                                 state        <= ST_ID_WAIT;
                             end else if (cmd_args[2] == 8'd0) begin
                                 res_bytes[0] <= {2'b00, 3'b000, hd, us};
@@ -971,7 +1108,7 @@ module i8272_fdc #(
                                 res_bytes[6] <= cmd_args[1];
                                 res_idx      <= 3'd0;
                                 res_total    <= 3'd7;
-                                id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                                id_delay_cnt <= 20'(ID_DELAY_CLKS);
                                 state        <= ST_ID_WAIT;
                             end else begin
                                 state <= ST_FMT_ID_XFER;
@@ -992,12 +1129,17 @@ module i8272_fdc #(
                 // READ ID / Error Completion Delay (~50 us before INTRQ)
                 // -------------------------------------------------------------
                 ST_ID_WAIT: begin
-                    if (id_delay_cnt <= 16'd1) begin
-                        id_delay_cnt <= 16'd0;
+                    if (!fast && (head_load_cnt != 25'd0)) begin
+                        // Wait for the head
+                    end else if (!fast && (id_turns != 2'd0)) begin
+                        if (index_tick)
+                            id_turns <= id_turns - 2'd1;
+                    end else if (id_delay_cnt <= 20'd1) begin
+                        id_delay_cnt <= 20'd0;
                         intrq        <= 1'b1;
                         state        <= ST_RESULT;
                     end else begin
-                        id_delay_cnt <= id_delay_cnt - 16'd1;
+                        id_delay_cnt <= id_delay_cnt - 20'd1;
                     end
                 end
 
@@ -1081,7 +1223,7 @@ module i8272_fdc #(
                 // -------------------------------------------------------------
                 ST_EXEC_RD_XFER: begin
                     logic xfer_strobe;
-                    xfer_strobe = non_dma ? fifo_rd : dma_rd;
+                    xfer_strobe = non_dma ? (fifo_rd && byte_rdy) : dma_rd;
                     if (xfer_strobe) begin
                         logic hit_tc;
                         logic last_byte;
@@ -1264,7 +1406,7 @@ module i8272_fdc #(
                 // -------------------------------------------------------------
                 ST_EXEC_WR_XFER: begin
                     logic xfer_strobe;
-                    xfer_strobe = non_dma ? fifo_wr : dma_wr;
+                    xfer_strobe = non_dma ? (fifo_wr && byte_rdy) : dma_wr;
                     if (xfer_strobe) begin
                         logic hit_tc;
                         logic last_byte;
@@ -1316,7 +1458,7 @@ module i8272_fdc #(
                 // -------------------------------------------------------------
                 ST_FMT_ID_XFER: begin
                     logic xfer_strobe;
-                    xfer_strobe = non_dma ? fifo_wr : dma_wr;
+                    xfer_strobe = non_dma ? (fifo_wr && byte_rdy) : dma_wr;
                     if (xfer_strobe) begin
                         if (tc_pulse)
                             tc_latched <= 1'b1;
@@ -1371,7 +1513,9 @@ module i8272_fdc #(
                         tc_wait_cnt <= tc_wait_cnt - 20'd1;
                     end else if (sd_ack_seen) begin
                         if (is_format_wr) begin
-                            if (tc_latched || ((fmt_idx + 8'd1) >= fmt_sc)) begin
+                            if (!fast && !index_tick && (tc_latched || ((fmt_idx + 8'd1) >= fmt_sc))) begin
+                                // A format ends at the index hole
+                            end else if (tc_latched || ((fmt_idx + 8'd1) >= fmt_sc)) begin
                                 res_bytes[0] <= {2'b00, 3'b000, cur_hd, cur_us};
                                 res_bytes[1] <= 8'h00;
                                 res_bytes[2] <= 8'h00;
@@ -1451,7 +1595,7 @@ module i8272_fdc #(
                                 res_bytes[6] <= cur_n;
                                 res_idx      <= 3'd0;
                                 res_total    <= 3'd7;
-                                id_delay_cnt <= 16'(ID_DELAY_CLKS);
+                                id_delay_cnt <= 20'(ID_DELAY_CLKS);
                                 state        <= ST_ID_WAIT;
                             end else begin
                                 byte_idx <= 10'd0;

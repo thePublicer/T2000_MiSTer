@@ -59,6 +59,7 @@ struct UiState {
     bool hdc_en = true;
     bool hdc_en_changed = false;
     bool hires_board = true;
+    bool floppy_fast = true;
     bool hires_board_changed = false;
     std::string floppy_path[2];
     size_t floppy_size[2] = {0, 0};
@@ -287,6 +288,7 @@ private:
                 if (ImGui::MenuItem("Tandy 2000HD (WD1010 HDC)", nullptr, &ui.hdc_en)) {
                     ui.hdc_en_changed = true;
                 }
+                ImGui::MenuItem("Fast Floppy Drives", nullptr, &ui.floppy_fast);
                 if (ImGui::MenuItem("Hi-Res Graphics Board (resets)", nullptr, &ui.hires_board)) {
                     ui.hires_board_changed = true;
                 }

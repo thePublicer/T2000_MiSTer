@@ -15,7 +15,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 - [x] `rtl/tandy2k_kbd.sv`: PS/2 Set-2 → Tandy 2000 HLE scancode translator (`PIC1 IR0`).
 - [x] `rtl/tandy2k_clkmouse.sv`: SAB3019-compatible 4-register BCD RTC (Month/Date/Hours/Minutes with full rollover and masked readback, synced from MiSTer `RTC`) + 3-button PS/2 mouse adapter (`0x02FC-0x02FF`, `PIC1 IR2`).
 - [x] `rtl/tandy2k_ddram.sv`: Configurable 128 KB–896 KB system RAM in MiSTer DDR3.
-- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 225/225 passing full-system regression tests in `sim/tb_tandy2k.cpp`, plus 18/18 keyboard tests in `sim/tb_kbd.cpp`, 17/17 serial chip tests in `sim/tb_uart.cpp`, 10/10 floppy controller tests in `sim/tb_fdc.cpp` and 86/86 CPU speed tests in `sim/tb_cpu.cpp`.
+- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 225/225 passing full-system regression tests in `sim/tb_tandy2k.cpp`, plus 18/18 keyboard tests in `sim/tb_kbd.cpp`, 17/17 serial chip tests in `sim/tb_uart.cpp`, 22/22 floppy controller tests in `sim/tb_fdc.cpp` and 86/86 CPU speed tests in `sim/tb_cpu.cpp`.
 
 ## 2. MiSTer FPGA Build & Hardware Verification
 
@@ -83,7 +83,12 @@ Living checklist of completed baseline features and planned work across FPGA har
   - Hard disk at real speed, no changes needed: `HFORMAT C:/S/B/P` of a 5 MB disk (about 40 s; same image as without pacing, byte for byte), and booting from C: with no floppy, `COPY`, `DEL` and `CHKDSK` on 10 and 20 MB disks. With one hard disk fitted, `IO.SYS` spends 7.7 s waiting for the second (the `0x027E` timeout in section 4), with a blank screen when booting from C:. Not compared with a real Tandy 2000.
   - `make -C sim test-paced` runs the full-system tests with the CPU held to 8 MHz, as on MiSTer. Before this, all tests ran without pacing.
   - Estimated, not measured: the cost of a refresh (3 clocks every 15 us) and of each screen word read by the CRT 9007 (3 clocks), and interrupt entry (42 clocks, 55 through the 8259As, from Intel's later 80C186 manual).
-- [ ] `rtl/i8272_fdc.sv` hands over a sector in microseconds. A real drive takes 32 us per byte and has to wait for the sector to come round, so floppy loading is faster than on a real Tandy 2000.
+- [x] Floppy drives at the speed of real ones (`Floppy Speed` under `Hardware` in the MiSTer OSD: `Original`, the default, or `Fast`; `--real-floppy` in the simulator, which is fast unless told otherwise). `rtl/i8272_fdc.sv` used to hand over a sector in microseconds. With `Original`:
+  - The disk turns at 300 rpm and passes 32 us per byte. A sector is read or written when it comes round, and a format takes one turn from index hole to index hole.
+  - Step rate and head load time come from the SPECIFY command (the BIOS asks for 4 ms and 32 ms), and a missing sector is reported after two index holes. Each drive has its own seek timer, so overlapped seeks work; the shared one lost the first seek.
+  - If the SD card is late, the disk waits for it, so a slow card does not cost a whole turn.
+  - Simplified: sectors lie in number order with standard gaps (disk images do not keep the real layout), `READ ID` always takes 11 ms and returns the first sector, a command ends at the terminal count instead of at the end of the sector, and there are no overruns. 1.2 MB and 1.44 MB images, which a real Tandy 2000 cannot read, run at twice the data rate.
+  - Run in the simulator with the processor and floppies both at real speed: DOS starts (about 12 s, 7 s with fast floppies), `COPY` and a 720 KB `FORMAT B: /S` (all files compared byte for byte), and Flight Simulator up to the runway view. Not tried on a MiSTer or compared with a real Tandy 2000.
 - [ ] Compare the speed with a real Tandy 2000 (for example a timed BASIC or DOS loop).
 
 ## 6. Verilator Simulator & Documentation (`sim/`, `Readme.md`)

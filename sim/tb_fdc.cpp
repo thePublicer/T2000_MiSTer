@@ -1,5 +1,8 @@
 //============================================================================
-//  8272A floppy controller test (rtl/i8272_fdc.sv alone): late terminal count
+//  8272A floppy controller test (rtl/i8272_fdc.sv alone)
+//
+//  1. Late terminal count, without drive delays (fast = 1)
+//  2. Speed of a real drive (fast = 0): rotation, stepping, head load, format
 //
 //  The controller hands over a sector in microseconds, but software written
 //  for a real drive (16 ms per sector) may take its time before it ends the
@@ -17,11 +20,14 @@ static std::vector<uint8_t> disk(737280);
 static long now = 0;
 static int passed = 0, failed = 0;
 static int sd_left = 0, sd_pos = 0;     // Sector transfer with the MiSTer side
+static int sd_late = 0;                 // Clocks before the card answers
 static bool sd_write = false;
 
 static void clk() {
     dut->clk = 0; dut->eval(); dut->clk = 1; dut->eval(); now++;
-    if (!sd_left && ((dut->sd_rd | dut->sd_wr) & 1)) { sd_write = dut->sd_wr & 1; sd_left = 4 * 512; sd_pos = 0; dut->sd_ack = 1; }
+    static int wait = 0;
+    if (!sd_left && ((dut->sd_rd | dut->sd_wr) & 1) && wait < sd_late) wait++;
+    else if (!sd_left && ((dut->sd_rd | dut->sd_wr) & 1)) { wait = 0; sd_write = dut->sd_wr & 1; sd_left = 4 * 512; sd_pos = 0; dut->sd_ack = 1; }
     else if (sd_left) {                 // Four clocks per byte
         const size_t at = dut->sd_lba0 * 512 + sd_pos;
         const int phase = 3 - (sd_left - 1) % 4;
@@ -73,11 +79,108 @@ static void transfer(const char *name, bool write, int first, int count, int eot
     check(name, n == len && same && on_time && st[0] == want0 && st[1] == want1 && !(dut->msr_rdata & 0x10), st[0], st[1], ms);
 }
 
+// --- Speed of a real drive ---
+static void range(const char *name, double ms, double lo, double hi, bool ok = true) {
+    ok &= ms >= lo && ms <= hi;
+    printf("  %-52s : %s (%.1f ms, expected %.0f to %.0f)\n", name, ok ? "PASS" : "FAIL", ms, lo, hi);
+    (ok ? passed : failed)++;
+}
+static uint8_t st[7];
+static void results() {
+    for (int i = 0; i < 7; i++) st[i] = 0;
+    for (int i = 0; i < 7 && (dut->msr_rdata & 0xC0) == 0xC0; i++) { st[i] = dut->fifo_rdata; dut->fifo_rd = 1; clk(); dut->fifo_rd = 0; idle(20); }
+}
+static double wait_int(int max_ms) {
+    const long t = now;
+    for (long i = 0; i < long(max_ms) * MS && !dut->fdc_int; i++) clk();
+    return double(now - t) / MS;
+}
+// Command to interrupt in ms, with DMA and the terminal count at the last byte
+static double timed(bool write, int first, int count, bool &good) {
+    const size_t base = (first - 1) * 512, len = count * 512;
+    std::vector<uint8_t> data(len);
+    for (size_t i = 0; i < len; i++) { data[i] = uint8_t(i * 5 + i / 256 + first + write); if (!write) disk[base + i] = data[i]; }
+    for (int v : {write ? 0x45 : 0x46, 0, 0, 0, first, 2, 9, 0x2A, 0xFF}) out(uint8_t(v));
+    const long t = now;
+    long prev = 0; size_t n = 0; good = true;
+    for (long i = 0; i < 2000L * MS && !dut->fdc_int; i++) {
+        if (dut->fdc_drq && n < len) {
+            if (n % 512 && (now - prev < 1700 || now - prev > 1900)) good = false; // 32 us per byte
+            prev = now;
+            if (write) { dut->host_wdata = data[n]; dut->dma_wr = 1; }
+            else       { good &= dut->dma_rdata == data[n]; dut->dma_rd = 1; }
+            clk(); dut->dma_wr = 0; dut->dma_rd = 0;
+            if (++n == len) { idle(500); dut->tc_in = 1; clk(); dut->tc_in = 0; }
+        } else clk();
+    }
+    const double ms = double(now - t) / MS;
+    results();
+    good &= n == len && st[0] == 0 && st[1] == 0;
+    if (write) for (size_t i = 0; i < len; i++) good &= disk[base + i] == data[i];
+    return ms;
+}
+static void sense() { out(0x08); idle(20); results(); }
+
+static void real_speed() {
+    bool ok;
+    dut->fast = 0;
+    for (int v : {0x03, 0xE0, 0x10}) out(uint8_t(v));       // As the BIOS: 4 ms steps, 32 ms head load
+    idle(700 * MS);                                         // Head unloads
+    out(0x46); for (int v : {0, 0, 0, 1, 2, 9, 0x2A, 0xFF}) out(uint8_t(v));
+    long t = now;
+    while (!dut->fdc_drq && now - t < 500L * MS) clk();
+    range("First byte after the head loads", double(now - t) / MS, 32, 240);
+    dut->tc_in = 1; clk(); dut->tc_in = 0; wait_int(20); results();
+
+    timed(false, 1, 1, ok);
+    range("The same sector again: one turn", timed(false, 1, 1, ok), 198, 201, ok);
+    timed(false, 1, 1, ok);
+    range("The next sector: 21 ms", timed(false, 2, 1, ok), 20, 22, ok);
+    timed(false, 9, 1, ok);
+    range("Nine sectors in one command, read", timed(false, 1, 9, ok), 185, 205, ok);
+    timed(false, 9, 1, ok);
+    range("Nine sectors in one command, written", timed(true, 1, 9, ok), 185, 210, ok);
+    sd_late = 10 * MS;
+    timed(false, 9, 1, ok);
+    range("Nine sectors from a slow SD card, no lost turns", timed(false, 1, 9, ok), 185, 290, ok);
+    timed(false, 9, 1, ok);
+    range("Nine sectors to a slow SD card, no lost turns", timed(true, 1, 9, ok), 185, 300, ok);
+    sd_late = 0;
+
+    out(0x46); for (int v : {0, 0, 0, 12, 2, 12, 0x2A, 0xFF}) out(uint8_t(v));
+    double ms = wait_int(900); results();
+    range("Missing sector: two index holes", ms, 200, 401, st[0] == 0x40 && st[1] == 0x04);
+
+    out(0x0F); out(0); out(20); ms = wait_int(900); sense();
+    range("Seek of 20 tracks", ms, 79, 81, st[0] == 0x20 && st[1] == 20);
+    out(0x07); out(0); idle(10 * MS); out(0x0F); out(1); out(5);
+    ms = wait_int(900); sense();
+    range("Overlapped seeks: drive B, 5 tracks", ms, 19, 21, st[0] == 0x21 && st[1] == 5);
+    ms = wait_int(900); sense();
+    range("Overlapped seeks: drive A, back to track 0", ms, 48, 51, st[0] == 0x20 && st[1] == 0);
+
+    std::vector<uint8_t> ids; for (int r = 1; r <= 9; r++) for (int v : {0, 0, r, 2}) ids.push_back(uint8_t(v));
+    out(0x4D); for (int v : {0, 2, 9, 0x50, 0xE5}) out(uint8_t(v));
+    t = now; size_t n = 0; long first = 0;
+    for (long i = 0; i < 900L * MS && !dut->fdc_int; i++) {
+        if (dut->fdc_drq && n < ids.size()) {
+            if (!n) first = now;
+            dut->host_wdata = ids[n++]; dut->dma_wr = 1; clk(); dut->dma_wr = 0; idle(4);
+            if (n == ids.size()) { dut->tc_in = 1; clk(); dut->tc_in = 0; }
+        } else clk();
+    }
+    ms = double(now - first) / MS; results();
+    ok = n == ids.size() && st[0] == 0 && st[1] == 0;
+    for (int i = 0; i < 9 * 512; i++) ok &= disk[i] == 0xE5;
+    range("Format a track: one turn, index to index", ms, 199, 201, ok);
+}
+
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
     dut = new Vi8272_fdc;
+    dut->fast = 1;
     dut->reset = 1; idle(10); dut->reset = 0; idle(10);
-    dut->img_size = disk.size(); dut->img_mounted = 1; clk(); dut->img_mounted = 0; idle(MS);
+    dut->img_size = disk.size(); dut->img_mounted = 3; clk(); dut->img_mounted = 0; idle(MS);
     for (int v : {0x03, 0xE0, 0x8C}) out(uint8_t(v));
 
     transfer("Read to the end of the track, stop at once",      false, 8, 2, 9, 0,    0x00, 0x00);
@@ -90,6 +193,7 @@ int main(int argc, char **argv) {
     transfer("Write to the end of the track, stop after 10 ms", true,  8, 2, 9, 10,   0x00, 0x00);
     transfer("Write to the end of the track, never stopped",    true,  8, 2, 9, -1,   0x40, 0x80);
     transfer("Write one sector, stop after 0.5 ms",             true,  3, 1, 9, 0.5,  0x00, 0x00);
+    real_speed();
 
     printf("%s: %d passed, %d failed\n", failed ? "FLOPPY CONTROLLER TESTS FAILED" : "ALL FLOPPY CONTROLLER TESTS PASSED!", passed, failed);
     delete dut;

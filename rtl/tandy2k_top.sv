@@ -56,6 +56,7 @@ module tandy2k_top #(
     input  logic [2:0]  ram_size_sel,           // 0=128K,1=256K,2=384K,3=512K,4=640K,5=768K,6=896K
     input  logic        hdc_en,                 // 1 = Tandy 2000HD enabled
     input  logic        hires_board,            // 1 = Hi-Res graphics board fitted (sampled during reset)
+    input  logic        floppy_fast,            // 1 = floppy sectors without the delays of a real drive
     input  logic        speaker_mute,
     input  logic [1:0]  monitor_sel,            // 0=Color, 1=Green, 2=Amber, 3=VM-1
 
@@ -722,6 +723,7 @@ module tandy2k_top #(
     ) fdc (
         .clk          (clk_sys),
         .reset        (cpu_reset),
+        .fast         (floppy_fast),
         .fdc_reset_in (!fdc_rst_n),
         .tc_in        (io_start && sel_fldtc),
         .dma_rd       (io_rd_s && sel_fdc_dma),

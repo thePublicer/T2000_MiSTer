@@ -13,6 +13,7 @@
 //    --ram <128..896>          System RAM size in KB (default: 768)
 //    --no-hdc                  Disable Tandy 2000HD WD1010 HDC
 //    --no-hires                Remove the Hi-Res graphics board
+//    --real-floppy             Floppy drives at the speed of real ones (default: no delays)
 //    --serial-loopback         Loopback plug on the serial port
 //    --gui / --headless        Enable SDL2 GUI (default if built with SDL2)
 //    --no-imgui                Disable Dear ImGui overlay in GUI mode
@@ -752,6 +753,7 @@ void print_usage(const char *prog) {
         << "  --ram <KB>                RAM size: 128,256,384,512,640,768,896 (default: 768)\n"
         << "  --no-hdc                  Disable Tandy 2000HD WD1010 HDC\n"
         << "  --no-hires                Remove the Hi-Res graphics board\n"
+        << "  --real-floppy             Floppy drives at the speed of real ones\n"
         << "  --serial-loopback         Loopback plug on the serial port (TXD-RXD, RTS-CTS-DCD, DTR-DSR)\n\n"
         << "Display & Audio:\n"
         << "  --gui                     Run with SDL2 GUI (default when compiled with SDL2)\n"
@@ -800,6 +802,7 @@ int main(int argc, char **argv) {
     int ram_kb = 768;
     bool hdc_en = true;
     bool hires_board = true;
+    bool floppy_fast = true;
     bool serial_loopback = false;
 
 #ifdef USE_SDL2
@@ -880,6 +883,8 @@ int main(int argc, char **argv) {
             hdc_en = false;
         } else if (arg == "--serial-loopback") {
             serial_loopback = true;
+        } else if (arg == "--real-floppy") {
+            floppy_fast = false;
         } else if (arg == "--no-hires") {
             hires_board = false;
         } else if (arg == "--gui") {
@@ -1058,6 +1063,7 @@ int main(int argc, char **argv) {
     dut->ram_size_sel   = ram_kb_to_sel(ram_kb);
     dut->hdc_en         = hdc_en ? 1 : 0;
     dut->hires_board    = hires_board ? 1 : 0;
+    dut->floppy_fast    = floppy_fast ? 1 : 0;
     dut->speaker_mute   = 0;
     dut->monitor_sel    = monitor_mode;
     dut->ext_ram_rdata  = 0;
@@ -1154,6 +1160,7 @@ int main(int argc, char **argv) {
     ui.ram_kb = ram_kb;
     ui.hdc_en = hdc_en;
     ui.hires_board = hires_board;
+    ui.floppy_fast = floppy_fast;
     ui.monitor_mode = monitor_mode;
     ui.aspect_4_3 = aspect_4_3;
     ui.scanlines = scanlines;
@@ -1179,6 +1186,7 @@ int main(int argc, char **argv) {
     std::cout << "BIOS: " << bios_label << " (" << bios_rom.size() << " bytes)\n";
     std::cout << "RAM: " << ram_kb << " KB | HDC: " << (hdc_en ? "Enabled" : "Disabled")
               << (hires_board ? "" : " | Hi-Res board: Removed")
+              << (floppy_fast ? "" : " | Floppy: real speed")
               << " | Mode: " << (use_gui ? "SDL2 GUI" : "Headless") << "\n";
 
     // Framebuffer capture (RGB24)
@@ -1409,6 +1417,11 @@ int main(int argc, char **argv) {
             hdc_en = ui.hdc_en;
             dut->hdc_en = hdc_en ? 1 : 0;
             toast_msg = hdc_en ? "WD1010 HDC enabled." : "WD1010 HDC disabled.";
+        }
+        if (ui.floppy_fast != floppy_fast) {
+            floppy_fast = ui.floppy_fast;
+            dut->floppy_fast = floppy_fast ? 1 : 0;
+            toast_msg = floppy_fast ? "Floppy drives without delays." : "Floppy drives at real speed.";
         }
         if (ui.hires_board_changed) {
             ui.hires_board_changed = false;
