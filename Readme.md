@@ -73,10 +73,11 @@ fsutil file createnew hd20m.img 21411840
 ### Preparing the Blank Image in Tandy 2000 MS-DOS
 
 1. Mount a Tandy 2000 MS-DOS 2.11 system disk containing `HFORMAT.COM` in Drive A: and the blank `.img`/`.hdv` in Hard Disk C: (on MiSTer OSD under `Mount Hard Disk C:`, or in the simulator via `--fdd0 dos211_hd.imd --hdd hd10m.img`).
-2. Boot from Floppy A:, then run Tandy's hard disk utility (`HFORMAT /S /B`, as used by `CONFIGHD.BAT`) to low-level format, partition, and install MS-DOS onto Drive C:. (Note: Tandy 2000 MS-DOS 2.11 uses `HFORMAT` rather than IBM `FDISK`, and a blank unformatted image will return `Bad unit error reading drive C` if accessed before `HFORMAT` initializes it.)
+2. Boot from Floppy A:, then run Tandy's hard disk utility (`HFORMAT /S /B`, as used by `CONFIGHD.BAT`) to low-level format, partition, and install MS-DOS onto Drive C:. At the bad track prompt press Enter, then press any key to start formatting. (Note: Tandy 2000 MS-DOS 2.11 uses `HFORMAT` rather than IBM `FDISK`, and a blank unformatted image will return `Bad unit error reading drive C` if accessed before `HFORMAT` initializes it.)
 3. For a 20 MB image, add `/P`: plain `HFORMAT` always formats 10 MB. Enter `HFORMAT C:/P`, press Enter for the interleave factor and the number of heads, type `615` for the number of cylinders, then press Enter at the bad track prompt.
 4. For a second hard disk, mount another image as Hard Disk D: (`--hdd2` in the simulator) and format it with `HFORMAT D:`. With only one disk, MS-DOS waits out a timeout for the missing drive while booting (about 0.7 s on this core).
-5. On exit in the Verilator simulator (or on eject in the ImGui Drives window), any writes to a writable raw `.img`/`.hdv` file are automatically flushed back to disk.
+5. To boot from Drive C:, start the machine with no disk in Floppy A:.
+6. On exit in the Verilator simulator (or on eject in the ImGui Drives window), any writes to a writable raw `.img`/`.hdv` file are automatically flushed back to disk.
 
 ## Printing to a File
 
@@ -101,7 +102,7 @@ tr -d '\000' < printer.txt | tr '\r' '\n' > listing.txt
 Requires `verilator` and `g++`. For the interactive SDL2 GUI simulator, install `libsdl2-dev` (and optionally `libpng-dev` and `pkg-config`):
 
 ```bash
-# Run the 166 automated full-system hardware regression tests
+# Run the 175 automated full-system hardware regression tests
 make -C sim test
 
 # Build the interactive SDL2 + Dear ImGui Verilator simulator

@@ -29,6 +29,7 @@
 //   23. Hi-Res board removed or installed: status, memory, text without a palette, change only at reset
 //       The CM-1 and VM-1 pictures for each setting of the graphics/text and VIDOUTS switches
 //   24. Mounted floppies, write protection and geometry survive a ROM download and a reset
+//       An empty floppy drive answers every command with Not Ready
 //
 //  The ROM reports through debug ports 0x034C-0x037E (unused PCS6* range, so they never time out)
 //============================================================================
@@ -977,6 +978,46 @@ static std::vector<uint8_t> build_floppy_bios() {
         mov_dx_imm(rom, pc, 0x035C); out_dx_al(rom, pc);
     }
     for (uint8_t v : {0x46, 0x01, 0x00, 0x00, 0x0F, 0x02, 0x0F, 0x1B, 0xFF}) fdc_send(rom, pc, v);
+    hlt(rom, pc);
+    size_t rv = 0x1FF0;
+    emit8(rom, rv, 0xEA); emit16(rom, rv, 0x0000); emit16(rom, rv, 0xFE00);
+    return rom;
+}
+
+// Test 24b: drive A holds a disk and drive B is empty. Reports each result byte to 0x035C: RECALIBRATE and SEEK
+// on both drives, then READ ID, READ, WRITE and FORMAT on the empty one, then the next two disk changes.
+static std::vector<uint8_t> build_empty_drive_bios() {
+    std::vector<uint8_t> rom(8192, 0xFF);
+    size_t pc = 0;
+    auto report = [&]() { fdc_recv(rom, pc); mov_dx_imm(rom, pc, 0x035C); out_dx_al(rom, pc); };
+    auto pause  = [&]() { mov_cx_imm(rom, pc, 3000); emit8(rom, pc, 0xE2); emit8(rom, pc, 0xFE); }; // loop $
+    cli(rom, pc);
+    mov_ax_imm(rom, pc, 0x0020); out_imm_al(rom, pc, 0x00); // FDCRESET* high
+    pause();
+    for (int i = 0; i < 4; i++) { fdc_send(rom, pc, 0x08); fdc_recv(rom, pc); fdc_recv(rom, pc); } // Reset interrupts
+    for (const std::vector<uint8_t>& cmd : std::vector<std::vector<uint8_t>>{{0x07, 0x00}, {0x07, 0x01},
+                                                                            {0x0F, 0x00, 0x05}, {0x0F, 0x01, 0x05}}) {
+        for (uint8_t v : cmd) fdc_send(rom, pc, v);
+        pause();
+        fdc_send(rom, pc, 0x08);
+        report(); report();
+    }
+    for (const std::vector<uint8_t>& cmd : std::vector<std::vector<uint8_t>>{
+             {0x4A, 0x01}, {0x46, 0x01, 0x00, 0x00, 0x01, 0x02, 0x09, 0x1B, 0xFF},
+             {0x45, 0x01, 0x00, 0x00, 0x01, 0x02, 0x09, 0x1B, 0xFF}, {0x4D, 0x01, 0x02, 0x09, 0x1B, 0xF6}}) {
+        for (uint8_t v : cmd) fdc_send(rom, pc, v);
+        report(); report();
+        for (int i = 0; i < 5; i++) fdc_recv(rom, pc);
+    }
+    for (int i = 0; i < 2; i++) {
+        size_t poll = pc;
+        fdc_send(rom, pc, 0x08);
+        fdc_recv(rom, pc);
+        emit8(rom, pc, 0x3C); emit8(rom, pc, 0x80);         // cmp al, 0x80 (no interrupt)
+        emit8(rom, pc, 0x74); emit8(rom, pc, static_cast<uint8_t>(poll - (pc + 1))); // je poll
+        mov_dx_imm(rom, pc, 0x035C); out_dx_al(rom, pc);
+        fdc_recv(rom, pc);
+    }
     hlt(rom, pc);
     size_t rv = 0x1FF0;
     emit8(rom, rv, 0xEA); emit16(rom, rv, 0x0000); emit16(rom, rv, 0xFE00);
@@ -2088,6 +2129,38 @@ int main(int argc, char** argv) {
     dut->reset = 0;
     run_floppy("Floppy ejected during reset", 0x20, 0x00, false);
 
+    // Test 24b: the empty drive answers not ready, which is what sends the boot ROM on to the hard disk
+    {
+        std::vector<uint8_t> got;
+        auto mount_a = [&](uint64_t size) {
+            dut->img_size    = size;
+            dut->img_mounted = 0x1;
+            tick();
+            dut->img_mounted = 0;
+        };
+        download(build_empty_drive_bios());
+        size_t changes = 0;
+        for (int cyc = 0; cyc < 20000000 && got.size() < 18; cyc++) {
+            tick();
+            if (dut->dbg_io_wr && (dut->dbg_bus_addr & 0xFFFF) == 0x035C) got.push_back(dut->dbg_bus_data & 0xFF);
+            if (got.size() == 16 && changes == 0) { mount_a(0); changes++; }
+            if (got.size() == 17 && changes == 1) { mount_a(737280); changes++; }
+        }
+        got.resize(18, 0xEE);
+        auto pair = [&](const char* name, int i, uint8_t a, uint8_t b) {
+            check(name, got[i] == a && got[i + 1] == b, got[i] << 8 | got[i + 1], a << 8 | b);
+        };
+        pair("Recalibrate, disk in drive",       0, 0x20, 0x00); // ST0, cylinder
+        pair("Recalibrate, empty drive",         2, 0x69, 0x00);
+        pair("Seek, disk in drive",              4, 0x20, 0x05);
+        pair("Seek, empty drive",                6, 0x69, 0x00);
+        pair("Read ID, empty drive",             8, 0x49, 0x00); // ST0, ST1
+        pair("Read, empty drive",               10, 0x49, 0x00);
+        pair("Write, empty drive",              12, 0x49, 0x00);
+        pair("Format, empty drive",             14, 0x49, 0x00);
+        pair("Floppy removed, then inserted",   16, 0xC8, 0xC0);
+    }
+
     // Test 25: CRT9007 addressing modes and sequential breaks
     {
         uint8_t shown[ADDR_CASE_COUNT + 2][25][2] = {};
@@ -2235,7 +2308,7 @@ int main(int argc, char** argv) {
 
     delete dut;
     if (fails == 0) {
-        printf("\nALL 166 FULL-SYSTEM TESTS PASSED!\n");
+        printf("\nALL 175 FULL-SYSTEM TESTS PASSED!\n");
         return 0;
     } else {
         printf("\n%d TEST(S) FAILED!\n", fails);

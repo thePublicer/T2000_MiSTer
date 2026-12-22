@@ -604,12 +604,12 @@ module i8272_fdc #(
                 reset_irq_cnt == 16'd0 && seek_delay_cnt == 16'd0 && !intrq) begin
                 if (media_chg_pend[0]) begin
                     media_chg_pend[0] <= 1'b0;
-                    seek_st0[0]       <= 8'hC0;
+                    seek_st0[0]       <= {4'hC, !mounted[0], 3'd0};
                     seek_int_pend[0]  <= 1'b1;
                     intrq             <= 1'b1;
                 end else begin
                     media_chg_pend[1] <= 1'b0;
-                    seek_st0[1]       <= 8'hC1;
+                    seek_st0[1]       <= {4'hC, !mounted[1], 3'd1};
                     seek_int_pend[1]  <= 1'b1;
                     intrq             <= 1'b1;
                 end
@@ -719,7 +719,8 @@ module i8272_fdc #(
                             drive_busy[us] <= 1'b1;
                             seek_delay_us  <= us;
                             seek_delay_pcn <= 8'd0;
-                            seek_delay_st0 <= us[1] ? ({2'b01, 3'b110, 1'b0, us}) : ({2'b00, 3'b100, 1'b0, us});
+                            // Not ready: IC=01, SE=1, NR=1. The boot ROM needs this to go on to the hard disk
+                            seek_delay_st0 <= drv_ok ? {2'b00, 3'b100, 1'b0, us} : {2'b01, 3'b101, 1'b0, us};
                             seek_delay_cnt <= 16'(SEEK_DELAY_CLKS);
                             state          <= ST_IDLE;
                         end
@@ -755,8 +756,8 @@ module i8272_fdc #(
                         5'h0F: begin
                             drive_busy[us] <= 1'b1;
                             seek_delay_us  <= us;
-                            seek_delay_pcn <= cmd_args[1];
-                            seek_delay_st0 <= {2'b00, 3'b100, hd, us}; // SE=1
+                            seek_delay_pcn <= drv_ok ? cmd_args[1] : pcn[us];
+                            seek_delay_st0 <= drv_ok ? {2'b00, 3'b100, hd, us} : {2'b01, 3'b101, hd, us}; // SE=1, or not ready
                             seek_delay_cnt <= 16'(SEEK_DELAY_CLKS);
                             state          <= ST_IDLE;
                         end
@@ -768,8 +769,8 @@ module i8272_fdc #(
                             eff_c      = (fs2k_en && !pcn[us][0] && (pcn[us] >= 8'd2)) ? {1'b0, pcn[us][7:1]} : pcn[us];
                             on_t40_key = t40_key && (pcn[us] == 8'd40);
                             if (!drv_ok || (!on_t40_key && (eff_c >= c_cnt)) || ({1'b0, hd} >= h_cnt)) begin
-                                res_bytes[0] <= {2'b01, 3'b000, hd, us};
-                                res_bytes[1] <= 8'h05; // ND | MA
+                                res_bytes[0] <= {2'b01, 2'b00, !drv_ok, hd, us};
+                                res_bytes[1] <= drv_ok ? 8'h05 : 8'h00; // ND | MA
                                 res_bytes[2] <= 8'h00;
                             end else begin
                                 res_bytes[0] <= {2'b00, 3'b000, hd, us};
@@ -808,8 +809,8 @@ module i8272_fdc #(
                             endcase
 
                             if (!drv_ok) begin
-                                res_bytes[0] <= {2'b01, 3'b000, hd, us};
-                                res_bytes[1] <= 8'h05; // ND | MA
+                                res_bytes[0] <= {2'b01, 3'b001, hd, us}; // NR
+                                res_bytes[1] <= 8'h00;
                                 res_bytes[2] <= 8'h00;
                                 res_bytes[3] <= cmd_args[1];
                                 res_bytes[4] <= cmd_args[2];
@@ -860,8 +861,8 @@ module i8272_fdc #(
                             endcase
 
                             if (!drv_ok) begin
-                                res_bytes[0] <= {2'b01, 3'b000, hd, us};
-                                res_bytes[1] <= 8'h05; // ND | MA
+                                res_bytes[0] <= {2'b01, 3'b001, hd, us}; // NR
+                                res_bytes[1] <= 8'h00;
                                 res_bytes[2] <= 8'h00;
                                 res_bytes[3] <= cmd_args[1];
                                 res_bytes[4] <= cmd_args[2];
@@ -918,8 +919,8 @@ module i8272_fdc #(
                             tc_latched   <= 1'b0;
 
                             if (!drv_ok || drv_wp) begin
-                                res_bytes[0] <= {2'b01, 3'b000, hd, us};
-                                res_bytes[1] <= drv_wp ? 8'h02 : 8'h05;
+                                res_bytes[0] <= {2'b01, 2'b00, !drv_ok, hd, us};
+                                res_bytes[1] <= drv_ok ? 8'h02 : 8'h00; // NW
                                 res_bytes[2] <= 8'h00;
                                 res_bytes[3] <= pcn[us];
                                 res_bytes[4] <= {7'd0, hd};

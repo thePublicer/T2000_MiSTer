@@ -15,7 +15,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 - [x] `rtl/tandy2k_kbd.sv`: PS/2 Set-2 → Tandy 2000 HLE scancode translator (`PIC1 IR0`).
 - [x] `rtl/tandy2k_clkmouse.sv`: SAB3019-compatible 4-register BCD RTC (Month/Date/Hours/Minutes with full rollover and masked readback, synced from MiSTer `RTC`) + 3-button PS/2 mouse adapter (`0x02FC-0x02FF`, `PIC1 IR2`).
 - [x] `rtl/tandy2k_ddram.sv`: Configurable 128 KB–896 KB system RAM in MiSTer DDR3.
-- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 166/166 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
+- [x] `sim/`: Cross-platform SDL2 + Dear ImGui Verilator simulator (`Vtandy2k_sim`), `.IMD`/raw disk loading, screenshot/WAV capture, `--keys`/`--mouse` scripting, and 175/175 passing full-system regression tests in `sim/tb_tandy2k.cpp`.
 
 ## 2. MiSTer FPGA Build & Hardware Verification
 
@@ -46,7 +46,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 
 ## 4. Storage: Hard Disk (`rtl/tandy2k_hdc.sv`) & Floppy (`rtl/i8272_fdc.sv`)
 
-- [ ] Run end-to-end tests of `HFORMAT /S /B` on blank 10 MB and 20 MB WD1010 images, direct boot from Drive C:, `CHKDSK C:`, and write-back persistence.
+- [x] `HFORMAT /S /B` on blank 10 MB and 20 MB (`/P`, 615 cylinders) images, booting from Drive C: with no floppy, `CHKDSK`, and write-back persistence, all verified in MS-DOS 2.11.02. Booting from C: needed a fix: an empty floppy drive now answers Recalibrate and Seek with Not Ready (ST0 `0x68`) as an 8272A does. Boot ROM 02.00.00 goes on to the hard disk only when the drive reset fails; its ten-try read limit does not work, because it counts down through the wrong segment (`ES` = `1B00h`).
 - [ ] Verify WD1010 DMA channel 3 (`hdc_bdrq` → `busdmarq[3]`) transfers and multi-sector reads/writes across head and cylinder boundaries (including `reg_seccnt == 0` → 256 sectors).
 - [x] Second hard disk (Drive 1, `SDH=0x28`): OSD `Mount Hard Disk D:` / simulator `--hdd2`, with its own geometry and write-protect. `HFORMAT D:` and file copies verified in MS-DOS 2.11. 20 MB images need `HFORMAT C:/P` with 615 cylinders (full size verified in 2.11.02 and 2.11.03); plain `HFORMAT` always formats 10 MB. The ~41M-cycle `0x027E` poll when only Drive 0 is mounted is `IO.SYS`'s own timeout (16 x 65,536 polls for `DRDY`+`SC`), so it is left as is.
 - [ ] Evaluate support for additional WD1010 drive geometries beyond 10 MB (`306 × 4 × 17`) and 20 MB (`615 × 4 × 17`).

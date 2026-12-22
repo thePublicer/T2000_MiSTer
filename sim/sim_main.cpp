@@ -573,6 +573,7 @@ bool lookup_ps2_token(const std::string &raw, bool &ext, uint8_t &sc, bool &need
             case '7': sc = 0x3D; return true;
             case '8': sc = 0x3E; return true;
             case '9': sc = 0x46; return true;
+            case '*': sc = 0x3E; needs_shift = true; return true;
             case '-': sc = 0x4E; return true;
             case '=': sc = 0x55; return true;
             case '[': sc = 0x54; return true;
