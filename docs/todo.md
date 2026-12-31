@@ -171,6 +171,13 @@ Copied to `C:\ACAD` and run under MS-DOS 2.11.02. No core changes were needed.
 - [x] Lines, rectangles, circles and all seven colors draw correctly, and the drawing is still there after leaving and restarting. No core changes were needed. Start it from MS-DOS with `VCAD10`: `IO.SYS` and `MSDOS.SYS` on the disk are only placeholders, so it does not boot by itself.
 - It takes its pointer from a drawing tablet on the serial port, not from the Digi-Mouse. Without one, press `F1` and choose `Absolute` to type coordinates.
 
+### Office Programs
+No core changes were needed. The Multiplan, SuperCalc3 and MultiMate disks boot by themselves, with MS-DOS 02.00.00, 02.00.03 and 02.00.02. Run in the unpaced simulator only.
+- [x] **Microsoft Word** (`26-5314`, `WORD2K.IMD`): loads `EXAMPLE.DOC`, shows bold, underline and italics on screen, saves under a new name, and prints with the DMP-430 driver (`WORDUTIL.IMD`). Its `IO.SYS` is only a placeholder, so start it from MS-DOS. The Digi-Mouse was not tried in Word.
+- [x] **Multiplan** (`26-5311`, `MULTIPLA.IMD`): formulas, saving, reloading and printing.
+- [x] **SuperCalc3** (`26-5302`, `SUPRCAL3.IMD`): the payroll sheet, line, bar, pie and high-low graphs in monochrome, and printing a sheet (checked to row 34 of 36, when the simulator was closed). Printing a graph was not tried.
+- [x] **MultiMate** (`26-5330`, `MMATE.IMD`, version 03.20.00): typing with word wrap, saving to B: and printing. It says `General disk failure` if drive B is empty when creating a document. The other version on `MMBOOT.IMD` was not tried.
+
 ### Open Follow-Ups
 - [ ] Test the Lotus 1-2-3 System Disk if a good image is found, and PrintGraph output to the printer.
 - [ ] Test Windows 1.03 / 1.04 Tandy 2000 builds (not present in `Tandy2K/Tandy2000`) and an unlocked DeskMate 1 (`26-5316`) disk image if sourced.
