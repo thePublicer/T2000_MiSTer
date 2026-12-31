@@ -147,6 +147,9 @@ Tested in Verilator (`Vtandy2k_sim --headless`, Rev 2 BIOS) using disk images fr
 - [x] **`CLOCK.EXE` (`WIN CLOCK`)**: Renders analog clock cleanly at 640×400 8-color; second hand ticks forward live between frame 165 and frame 185 (verifying timer IRQs and live GDI repainting).
 - [x] **`REVERSI.EXE` (`WIN REVERSI`)**: Renders 8-color dithered 3D checkerboard, red/blue pieces, menu bar, cursor, and minimized MS-DOS Executive icon with zero glitches.
 - [x] **Digi-Mouse (`TANMOUSE.DRV`)**: After fixing `0x02FE` bit 6 (`~mouse_btn[2]`) so idle reads `0x70`, `TANMOUSE.DRV` detects the Digi-Mouse (`0x02FE & 0x70 == 0x70`), renders the arrow cursor at center screen in MS-DOS Executive (`768 KB` RAM, 640×400 8-color), and tracks injected `--mouse` motion deltas smoothly down-right via 40 Hz `'A'` polling packets.
+- [x] **Mouse buttons**: clicks, double-clicks, dragging through menus and drawing in Paint with the button held all work. With `Left/right mouse buttons swapped` set in the Control Panel, the right button does the left one's job, which also covers status bit 5. Windows doubles moves of more than 2 counts per packet, so scripted `--mouse` moves go twice as far unless they are small. Moving and clicking were also checked at real CPU speed (`PACING=1`, color), where Windows started both from floppy and from C: with no floppy.
+- [x] **Monochrome (`T20MONO.DRV`)**: installs with `SETUP` and boots from C: in 640×400 black and white. MS-DOS Executive, Control Panel and Reversi draw correctly, also with `--monitor vm1`, and `End Session` returns to the DOS prompt.
+- `SETUP` adds `MPI-350=MPI` to `[fonts]` in `WIN.INI` even with no printer chosen. No `MPI.FON` is on the disks, so Windows asks for it at every start: choose Cancel or remove the line. Paint shows its menu names with a literal `&`. Neither is a core problem.
 
 ### Tandy 2000 BASIC (`BASIC.EXE` on `DOS02112.IMD`)
 - [x] **Graphics modes**: a test program drew with `LINE`, `CIRCLE`, `PAINT`, `DRAW`, `GET`/`PUT` and `PALETTE` in `SCREEN` 1 (320×200), 2 (640×200), 3 (640×400 color) and 4 (640×400 monochrome), and read points back with `POINT`: no errors. The default colors of modes 1 and 3 match palette 1 in the BASIC manual, and `SCREEN 0` returns to colored text. This version has no line style parameter for `LINE`.
@@ -159,5 +162,4 @@ Tested in Verilator (`Vtandy2k_sim --headless`, Rev 2 BIOS) using disk images fr
 
 ### Open Follow-Ups
 - [ ] Test the Lotus 1-2-3 System Disk if a good image is found, and PrintGraph output to the printer.
-- [ ] Test Windows 1.01 Digi-Mouse button clicks and `T20MONO.DRV` monochrome mode.
 - [ ] Test Windows 1.03 / 1.04 Tandy 2000 builds (not present in `Tandy2K/Tandy2000`) and an unlocked DeskMate 1 (`26-5316`) disk image if sourced.
