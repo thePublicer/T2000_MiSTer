@@ -29,6 +29,7 @@
 //    --screenshot <out.png>    Save final captured frame as PNG
 //    --shot-frames <f1,f2,...> Save intermediate frames as <base>_f<N>.png
 //    --keys <f:tok,...>        Inject timed PS/2 keystrokes (headless/scripted)
+//    --control <folder>        Take commands while running from <folder>/in (headless; see Readme.md)
 //    --wav <out.wav>           Record stereo 16-bit PCM audio to WAV
 //    --printer <out.bin>       Save everything sent to the printer port
 //    --printer-img <file>      Mount a fixed-size printer output file, as on MiSTer
@@ -38,6 +39,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <csignal>
 #include <cstddef>
 #include <cerrno>
 #include <cstdint>
@@ -47,8 +50,14 @@
 #include <ctime>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
+
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #ifdef USE_LIBPNG
 #include <png.h>
@@ -803,6 +812,7 @@ void print_usage(const char *prog) {
         << "  --mouse <f:dx:dy:b,...>   Inject timed PS/2 mouse events (b: 1=L, 2=R, 4=M)\n"
         << "  --reset-at <f>            Reset the machine at frame f, keeping the mounted images\n"
         << "  --swap-fdd0 <f:path[:ro]> Swap Floppy A: image at frame f (optional :ro)\n"
+        << "  --control <folder>        Take commands while running from <folder>/in (headless; see Readme.md)\n"
         << "  --wav <out.wav>           Record stereo 16-bit PCM audio to WAV\n"
         << "  --printer <out.bin>       Save everything sent to the printer port\n"
         << "  --printer-img <file>      Mount a fixed-size printer output file, as on MiSTer\n"
@@ -864,6 +874,7 @@ int main(int argc, char **argv) {
     bool swap_fdd0_ro = false;
     bool swap_fdd0_done = false;
     int reset_frame = -1;
+    std::string control_dir;
 
     bool log_io = false;
     bool log_fdc = false;
@@ -968,6 +979,8 @@ int main(int argc, char **argv) {
                 swap_fdd0_ro = true;
                 swap_fdd0_path.resize(swap_fdd0_path.size() - 3);
             }
+        } else if (arg == "--control") {
+            control_dir = need_val("--control");
         } else if (arg == "--wav") {
             wav_path = need_val("--wav");
         } else if (arg == "--printer") {
@@ -998,7 +1011,11 @@ int main(int argc, char **argv) {
     }
 #endif
 
-    if (!use_gui && !cycles_explicit && max_frames == 0) {
+    if (!control_dir.empty() && use_gui) {
+        std::cerr << "Error: --control needs --headless.\n";
+        return 1;
+    }
+    if (!use_gui && !cycles_explicit && max_frames == 0 && control_dir.empty()) {
         max_cycles = 5000000ULL;
     }
 
@@ -1233,7 +1250,7 @@ int main(int argc, char **argv) {
     std::vector<int16_t> wav_samples;
     uint64_t wav_phase = 0;
     int64_t wav_sum_l = 0, wav_sum_r = 0, wav_sum_n = 0;
-    const bool record_wav = !wav_path.empty();
+    bool record_wav = !wav_path.empty();
     std::ofstream printer_out;
     if (!printer_path.empty()) {
         printer_out.open(printer_path, std::ios::binary);
@@ -1540,8 +1557,146 @@ int main(int argc, char **argv) {
     };
 #endif
 
+    // Live control: runs the commands in <folder>/in, one per line, in order. The machine stands still while
+    // there is nothing to do, so each command starts exactly where the last one ended
+    std::ofstream control_log;
+    std::streamoff control_pos = 0;
+    int control_wait = 0, control_frame = -1;
+    auto open_control = [&](const std::string &dir) {
+        control_dir = dir;
+        control_pos = 0;
+        control_log.close();
+        control_log.clear();
+        control_log.open(dir + "/log");
+        if (!control_log) std::cerr << "Error: cannot write to the control folder: " << dir << "\n";
+        return static_cast<bool>(control_log);
+    };
+    auto run_control = [&]() {
+        control_frame = frames;
+        while (running && frames >= control_wait) {
+            std::ifstream in(control_dir + "/in", std::ios::binary);
+            in.seekg(control_pos);
+            std::string line;
+            if (!in || !std::getline(in, line) || in.eof()) { // Nothing yet, or a line without its end
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                continue;
+            }
+            control_pos = in.tellg();
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            std::istringstream is(line);
+            std::string cmd, word, err;
+            if (!(is >> cmd) || cmd[0] == '#') continue;
+            int at = frames;
+            if (cmd == "keys") {
+                while (is >> word) {
+                    if (!parse_script_keys(std::to_string(at) + ":" + word, script_keys)) err = "bad key " + word;
+                    at += 3;
+                }
+            } else if (cmd == "type") {
+                std::getline(is >> std::ws, word);
+                for (char c : word) {
+                    const std::string key = (c == ',') ? "comma" : (c == ' ') ? "space" : std::string(1, c);
+                    bool ok = true;
+                    if (c == '>') ok = parse_script_keys(std::to_string(at) + ":+shift," + std::to_string(at + 1) + ":period," +
+                                                         std::to_string(at + 3) + ":-shift", script_keys), at += 3;
+                    else ok = parse_script_keys(std::to_string(at) + ":" + key, script_keys);
+                    if (!ok) err = "no key for " + key;
+                    at += 3;
+                }
+            } else if (cmd == "mouse") {
+                while (is >> word) {
+                    if (!parse_script_mouse(std::to_string(at) + ":" + word, script_mouse)) err = "bad move " + word;
+                    at++;
+                }
+            } else if (cmd == "wait") {
+                int n = 0;
+                if (is >> n && n >= 0) at += n;
+                else err = "expected a number of frames";
+            } else if (cmd == "shot") {
+                std::getline(is >> std::ws, word);
+                if (word.empty() || !write_png_cropped(control_dir + "/" + word + ".png", FB_MAX_W, active_w, active_h, fb))
+                    err = "picture not saved";
+            } else if (cmd == "mount" || cmd == "eject" || cmd == "save") {
+                std::string path;
+                is >> word;
+                std::getline(is >> std::ws, path);
+                const int d = (word.size() == 1) ? std::toupper(static_cast<unsigned char>(word[0])) - 'A' : -1;
+                if (d < 0 || d > 3 || (path.empty() && cmd != "eject")) {
+                    err = "expected a drive, A to D, and a file";
+                } else if (cmd == "save") {
+                    if (!drives[d].mounted || !write_file(path, drives[d].data)) err = "disk not saved";
+                } else {
+                    bool ro = path.size() > 3 && path.compare(path.size() - 3, 3, ":ro") == 0;
+                    if (ro) path.resize(path.size() - 3);
+                    VirtualDrive disk;
+                    std::string msg;
+                    if (cmd == "mount" && !disk.load(path, ro, msg)) {
+                        err = msg;
+                    } else if (!drives[d].flush_if_dirty()) {
+                        err = "cannot save the disk now in the drive";
+                    } else {
+                        // A disk changed on both sides of the same file must be read after it was saved
+                        if (cmd == "mount") disk.load(path, ro, msg);
+                        drives[d] = std::move(disk);
+                        pulse_mount(d);
+                        at += 2;
+                    }
+                }
+            } else if (cmd == "reset") {
+                load_bios_and_reset();
+            } else if (cmd == "log") {
+                is >> word;
+                log_io = (word == "on");
+                std::cout.flush();
+                std::fflush(stdout);
+            } else if (cmd == "fork") {
+#ifdef _WIN32
+                err = "not available on Windows";
+#else
+                std::getline(is >> std::ws, word);
+                if (word.empty()) {
+                    err = "expected a folder";
+                } else if (!trace_path.empty()) {
+                    err = "not with --trace";
+                } else {
+                    std::signal(SIGCHLD, SIG_IGN);
+                    std::cout.flush();
+                    std::fflush(stdout);
+                    const pid_t pid = fork();
+                    if (pid < 0) {
+                        err = "failed";
+                    } else if (pid == 0) {
+                        // The copy keeps its disks in memory only, and its output in its own folder
+                        if (!open_control(word) || !std::freopen((word + "/out").c_str(), "w", stdout)) _exit(1);
+                        for (VirtualDrive &vd : drives) vd.path.clear();
+                        screenshot_path.clear();
+                        record_wav = false;
+                        if (printer_out.is_open()) {
+                            printer_out.close();
+                            printer_out.open(word + "/printer.bin", std::ios::binary);
+                        }
+                    }
+                }
+#endif
+            } else if (cmd == "quit") {
+                running = false;
+            } else if (cmd == "log-mark") {
+                // Only written to the log: sim/simctl.sh waits for it
+            } else {
+                err = "unknown command";
+            }
+            control_wait = at;
+            control_log << "[" << frames << "] " << line << (err.empty() ? "" : "  ERROR: " + err) << std::endl;
+        }
+    };
+    if (!control_dir.empty() && !open_control(control_dir)) return 1;
+
     // Main simulation loop
     while (running) {
+        if (!control_dir.empty() && frames != control_frame) {
+            run_control();
+            if (!running) break;
+        }
         if (max_cycles > 0 && cycles >= max_cycles) break;
         if (max_frames > 0 && frames >= max_frames) break;
 

@@ -93,6 +93,7 @@ Living checklist of completed baseline features and planned work across FPGA har
 
 ## 6. Verilator Simulator & Documentation (`sim/`, `Readme.md`)
 
+- [x] Live control (`--control <folder>`, `sim/simctl.sh`): keys, mouse, disk changes and pictures while the simulator runs, and copies of a running machine. `sim/test_control.sh` checks it (23 checks, no boot ROM needed).
 - [x] Expand automated tests (`sim/tb_tandy2k.cpp` and headless runs) to cover formatted HD boot and Hi-Res frame rendering *(serial loopback, mouse packets `'M'`, `'A'` and `'B'`, idle status `0x70`, and SAB3019 Set/Read RTC round-trip added earlier)*.
   - Hard disk boot: one test ROM formats three tracks of a 5 MB disk and writes a boot sector and a 20 KB system file across both heads and two cylinders. A second does the steps boot ROM 02.00.00 takes with drive A empty, and boots from it; the loaded file changes a sector on the disk, which must still be changed after a reset and a second boot. Tandy's own ROM and DOS are not in the project, so the tests use their own code.
   - `sim/test_hdboot.sh` does the same with the real boot ROM and MS-DOS 2.11.02, if you have them: `HFORMAT C:/S/B/P`, boot from C:, `COPY` and `DIR`, checked through the printer output.
@@ -159,6 +160,16 @@ Tested in Verilator (`Vtandy2k_sim --headless`, Rev 2 BIOS) using disk images fr
 - The archive has no 1-2-3 **System Disk** (its readme reports imaging errors), so the program itself is untested.
 - [x] **Tutorial (`L123TUTO.IMD`, `TUTOR.EXE`)**: runs under its own MS-DOS 2.00, with the same graphics driver (`GD.DRV`) as the PrintGraph disk. The graphing lesson draws bar, stacked bar, line, XY and pie graphs, with hatching, color, titles and legends; the values checked match the worksheet. Bar graphs also show on the `VM-1` monitor setting.
 - [x] **PrintGraph (`L123PRTG.IMD`, `GRAPH.EXE`)**: starts and shows its menu. Printing is untested, as no `.PIC` files are on the disks.
+
+### AutoCAD 2.18 (`Incoming/ACAD2KD1–D5.IMD`)
+Copied to `C:\ACAD` and run under MS-DOS 2.11.02. No core changes were needed.
+- [x] **Setup and drawing**: `ACAD.EXE` has its own Tandy 2000 display driver. The `COLUMBIA` sample (the space shuttle) draws completely in 640×400 color. It takes a while, as all the floating-point math is done in software.
+- [x] **Digi-Mouse**: the crosshair follows the mouse and clicks pick points. It needs `DEVICE=MOUSE.SYS` in `CONFIG.SYS` (from `DOS211.IMD`), otherwise AutoCAD says `Mouse is not installed.` The crosshair stays at the bottom edge for the first small moves up; the mouse reports are right, so this is AutoCAD's own driver.
+- [x] **Printing and saving**: `PRPLOT` to an Epson gives the same picture as the screen, with a round circle (120 × 72 dots per inch), and `END` writes the drawing to C:.
+
+### VersaCAD Entry Level (`26-5282`, `VERSACAD.IMD`)
+- [x] Lines, rectangles, circles and all seven colors draw correctly, and the drawing is still there after leaving and restarting. No core changes were needed. Start it from MS-DOS with `VCAD10`: `IO.SYS` and `MSDOS.SYS` on the disk are only placeholders, so it does not boot by itself.
+- It takes its pointer from a drawing tablet on the serial port, not from the Digi-Mouse. Without one, press `F1` and choose `Absolute` to type coordinates.
 
 ### Open Follow-Ups
 - [ ] Test the Lotus 1-2-3 System Disk if a good image is found, and PrintGraph output to the printer.

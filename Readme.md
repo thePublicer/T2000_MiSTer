@@ -143,13 +143,38 @@ make -C sim sim PACING=1 BUILD_DIR=build_paced
 ./sim/build/Vtandy2k_sim --headless --bios boot.rom --fdd0 dos211.img --frames 10 --screenshot out.png
 ```
 
-Notable CLI options: `--bios`, `--rom-lo`/`--rom-hi`, `--fdd0`, `--fdd1`, `--hdd`, `--hdd2`, `--fdd0-ro`, `--fdd1-ro`, `--hdd-ro`, `--hdd2-ro`, `--ram <128..896>`, `--no-hdc`, `--no-hires` (same as `Hi-Res Board` under `Hardware` in the MiSTer OSD; graphics programs need the board), `--real-floppy` (same as `Floppy Speed: Original` under `Hardware` in the MiSTer OSD; the simulator runs floppies without delays unless you give it), `--serial-loopback`, `--gui`/`--headless`, `--no-imgui`, `--no-audio`, `--scale <N>`, `--monitor <color|green|amber|vm1>` (same as `Monitor` under `Audio & Video` in the MiSTer OSD; `vm1` shows what a VM-1 on the monochrome connector would: text, or Hi-Res plane 0 only), `--scanlines`, `--cycles <N>`, `--frames <N>`, `--reset-at <frame>`, `--screenshot <out.png>`, `--wav <out.wav>`, `--printer <out.bin>`, `--printer-img <file>`, `--log-io`, `--log-fdc`, `--log-hdc`, `--log-vpac`.
+Notable CLI options: `--bios`, `--rom-lo`/`--rom-hi`, `--fdd0`, `--fdd1`, `--hdd`, `--hdd2`, `--fdd0-ro`, `--fdd1-ro`, `--hdd-ro`, `--hdd2-ro`, `--ram <128..896>`, `--no-hdc`, `--no-hires` (same as `Hi-Res Board` under `Hardware` in the MiSTer OSD; graphics programs need the board), `--real-floppy` (same as `Floppy Speed: Original` under `Hardware` in the MiSTer OSD; the simulator runs floppies without delays unless you give it), `--serial-loopback`, `--gui`/`--headless`, `--no-imgui`, `--no-audio`, `--scale <N>`, `--monitor <color|green|amber|vm1>` (same as `Monitor` under `Audio & Video` in the MiSTer OSD; `vm1` shows what a VM-1 on the monochrome connector would: text, or Hi-Res plane 0 only), `--scanlines`, `--cycles <N>`, `--frames <N>`, `--reset-at <frame>`, `--screenshot <out.png>`, `--wav <out.wav>`, `--printer <out.bin>`, `--printer-img <file>`, `--control`, `--log-io`, `--log-fdc`, `--log-hdc`, `--log-vpac`.
 
 ### GUI Windows
 
 - **Drive lights**, in the menu bar: one for each of `A:` to `D:`, green while the drive is in use and red while it writes.
 - **Windows > Drives & Media**: mount, eject and swap disks, and make blank hard disk images.
 - **Windows > Serial & I/O Log**: bytes sent (`TX`) and read (`RX`) by software on the serial port, and floppy, hard disk, video or all I/O port accesses while the window is open, with the time in the Tandy's milliseconds. `Copy All` puts the log on the clipboard.
+
+### Live control
+
+`--control <folder>` (with `--headless`) lets you drive a running simulator, so a long start-up only has to happen once. It runs the commands added to `<folder>/in`, one per line, and writes each to `<folder>/log` with the frame it ran at. While there is nothing to do, the machine stands still. `sim/simctl.sh` sends commands and waits until they are done:
+
+```bash
+mkdir /tmp/t2k
+sim/build/Vtandy2k_sim --headless --bios boot.rom --fdd0 dos.imd --control /tmp/t2k &
+sim/simctl.sh /tmp/t2k 'wait 90' 'keys enter' 'wait 10' 'keys enter' 'wait 10' 'type dir' 'keys enter' 'wait 30' 'shot dir'
+```
+
+| Command | What it does |
+|---|---|
+| `keys enter f1 +shift a -shift` | Press keys, with the names used by `--keys` (`+` only down, `-` only up) |
+| `type dir a:` | Type the rest of the line |
+| `mouse 5:-3:0 0:0:1 0:0:0` | One `<right>:<down>:<buttons>` report per frame |
+| `wait 30` | Run for 30 frames |
+| `shot name` | Save the picture as `<folder>/name.png` |
+| `mount a disk.img` / `eject a` | Change the disk in drive `a` to `d` (`:ro` after the file name for read-only) |
+| `save c copy.img` | Write a drive's contents to another file |
+| `reset`, `log on`, `log off` | Reset the machine; list I/O port accesses in the simulator's output |
+| `fork folder2` | Make a copy of the running machine, controlled from `folder2`, which must exist. The copy never changes your disk images: use `save` to keep a disk. Not on Windows |
+| `quit` | Save changed disks and stop |
+
+Empty the folder before using it again, or the old commands run again. `sim/test_control.sh` checks all this without a boot ROM.
 
 ### GUI Hotkeys
 
